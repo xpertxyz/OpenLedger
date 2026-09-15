@@ -630,6 +630,9 @@ $boot
      offline drain. Same spot as a toast but it stays until the state changes; under the toasts
      (250) so a save's own message still reads over it, over the drawer (201). */
   .net-pill { position:fixed; left:50%; top: calc(env(safe-area-inset-top, 0px) + 12px); transform:translateX(-50%); padding:8px 16px; border-radius:999px; font-size:12px; z-index:240; max-width: calc(100% - 32px); text-align:center; background:var(--color-neutral-900); color:var(--color-bg); box-shadow: var(--shadow-md); }
+  /* The phone's bank-SMS review, while rows wait. Below the header rather than over it, so
+     the ledger switcher stays reachable; under the offline pill and the toast in z-order. */
+  .sms-pill { top: calc(env(safe-area-inset-top, 0px) + 62px); z-index:239; text-decoration:none; background:var(--color-accent-700); }
   @keyframes toast-life {
     0%{opacity:0;transform:translate(-50%,-10px);} 10%{opacity:1;transform:translate(-50%,0);}
     80%{opacity:1;transform:translate(-50%,0);} 100%{opacity:0;transform:translate(-50%,-10px);}
@@ -1120,6 +1123,18 @@ addEventListener('online',  function () { syncQueue(); netPill(); });
 addEventListener('offline', netPill);
 syncQueue();
 netPill();
+// Debits read out of bank SMS that nobody has ticked yet. Only inside the Android app, where
+// window.HLSms exists, and never on the review page itself.
+(function () {
+  if (!window.HLSms || location.pathname === '/sms') return;
+  var s; try { s = JSON.parse(HLSms.status()); } catch (e) { return; }
+  if (!s.enabled || !s.pending) return;
+  var a = document.createElement('a');
+  a.className = 'net-pill sms-pill';
+  a.href = '/sms';
+  a.textContent = s.pending + (s.pending === 1 ? ' debit' : ' debits') + ' from SMS \u00b7 Review';
+  document.body.appendChild(a);
+})();
 </script>
 </body></html>
 DLG;
@@ -1947,6 +1962,66 @@ function renderProfileDrawer(PDO $db, array $user, string $requestUri): void {
             if (no) no.onclick = function () { paint(false); };
           }
           paint(false);
+        })();
+        </script>
+
+        <?php /* Expenses read out of bank SMS. Rendered by BOTH builds and hidden unless
+                 window.HLSms is there — the same arrangement as the ledger switch above, and
+                 for the same reason: online, this drawer is the website's, and the phone's
+                 feature has to be reachable from it. Nothing here touches an SMS; the bridge
+                 reads the inbox natively and /sms is where the rows are shown. */ ?>
+        <hr id="sms-hr" style="display:none;">
+        <section id="sms-panel" style="display:none;">
+          <h4 style="margin:0 0 4px;">Bank SMS</h4>
+          <div id="sms-body" class="stack" style="gap:8px;"></div>
+        </section>
+        <script>
+        (function () {
+          var sec = document.getElementById('sms-panel');
+          if (!sec || !window.HLSms) return;
+          var s; try { s = JSON.parse(HLSms.status()); } catch (e) { return; }
+          sec.style.display = ''; document.getElementById('sms-hr').style.display = '';
+          var body = document.getElementById('sms-body');
+          function ago(ms) {
+            var m = Math.round((Date.now() - ms) / 60000);
+            if (m < 1) return 'just now';
+            if (m < 60) return m + (m === 1 ? ' minute ago' : ' minutes ago');
+            var h2 = Math.round(m / 60);
+            if (h2 < 24) return h2 + (h2 === 1 ? ' hour ago' : ' hours ago');
+            var d2 = Math.round(h2 / 24);
+            return d2 + (d2 === 1 ? ' day ago' : ' days ago');
+          }
+          var h, offBtn = '<button class="btn btn-secondary btn-block" id="sms-off" type="button">Turn off</button>';
+          if (!s.enabled) {
+            h = '<p class="muted" style="margin:0;font-size:12px;">Turn the debit alerts your bank '
+              + 'sends into expenses: each one is offered with a category guessed from your own '
+              + 'list, and you tick what to add. The messages are read on this phone and never '
+              + 'sent anywhere.</p>'
+              + '<button class="btn btn-block" id="sms-on" type="button">Read my bank SMS</button>';
+          } else if (!s.granted) {
+            /* Granted once, then revoked in Android settings. The switch here still reads as on,
+               which would be a lie without this. */
+            h = '<p class="muted" style="margin:0;font-size:12px;">Access to SMS was turned off in '
+              + "Android's settings, so nothing is being read. Turn it back on there, or switch "
+              + 'this off.</p>' + offBtn;
+          } else {
+            h = '<div style="font-size:12px;color:var(--color-neutral-800);">On \u00b7 '
+              + (s.pending ? '<strong>' + s.pending + ' waiting</strong>' : 'nothing waiting')
+              + (s.lastScan ? ' \u00b7 read ' + ago(s.lastScan) : '')
+              + (s.credits ? ' \u00b7 ' + s.credits + ' credit' + (s.credits === 1 ? '' : 's') + ' left alone' : '')
+              + '</div>'
+              + (s.pending ? '<a class="btn btn-block" href="/sms">Review ' + s.pending + '</a>' : '')
+              + offBtn;
+          }
+          body.innerHTML = h;
+          var on = document.getElementById('sms-on');
+          if (on) on.onclick = function () {
+            /* Android's permission sheet comes next; the app reloads this page with the answer. */
+            on.disabled = true; on.textContent = 'Asking\u2026';
+            HLSms.enable();
+          };
+          var off = document.getElementById('sms-off');
+          if (off) off.onclick = function () { HLSms.disable(); location.reload(); };
         })();
         </script>
 
@@ -6517,6 +6592,187 @@ function termsBody(): string {
 }
 
 // Authed: full app chrome (header, drawer, tabnav).
+// ─── Expenses from bank SMS (Android) ──────────────────────────────
+//
+// The list the phone app opens when its scan finds new debits, and the drawer's "Review N"
+// lands on. The rows come from the bridge, not from the server: HLSms.pending() answers with
+// what the phone read out of the inbox, each carrying a category guessed against the list
+// this page hands it. Ticked rows go to /sms/add, which files them through createExpense()
+// like everything else. In a browser there is no bridge, and the page says so.
+function renderSmsReview(PDO $db, array $user): void {
+    $hid  = (int)$user['household_id'];
+    $cats = $db->prepare("SELECT id, name, parent_id FROM categories WHERE household_id = ? ORDER BY is_custom, id");
+    $cats->execute([$hid]);
+    // Parents first, each followed by its children, the order the History filter uses.
+    $opts = array_map(fn(array $c) => [
+        'id' => (int)$c['id'], 'name' => (string)$c['name'], 'depth' => (int)($c['depth'] ?? 0),
+    ], categoryTree($cats->fetchAll()));
+    $currency = (string)($_SESSION['currency'] ?? '₹');
+    $locale   = (($_SESSION['numfmt'] ?? 'indian') === 'world') ? 'en-US' : 'en-IN';
+
+    ob_start();
+    ?>
+    <style>
+      .sms-head { padding: var(--space-4); }
+      .sms-head h2 { font-family:var(--font-heading); font-size:20px; margin:0 0 4px; }
+      .sms-head p { margin:0; font-size:13px; color:var(--color-neutral-800); line-height:1.45; }
+      .sms-day { font-size:11.5px; font-weight:600; color:var(--color-neutral-800); text-transform:uppercase; letter-spacing:.04em; margin: var(--space-2) 0 -4px; }
+      .sms-row { padding:10px 12px; gap:8px; }
+      .sms-row.off { opacity:.55; }
+      .sms-top { display:flex; align-items:center; gap:10px; cursor:pointer; }
+      .sms-top input { width:20px; height:20px; margin:0; accent-color:var(--color-accent); flex:none; }
+      .sms-meta { font-size:11.5px; color:var(--color-neutral-800); }
+      .sms-text { font-size:11.5px; color:var(--color-neutral-700); line-height:1.35; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+      .sms-flag { display:inline-block; font-size:10.5px; font-weight:500; padding:1px 7px; border-radius:999px; background:var(--color-accent-100); color:var(--color-accent-700); margin-left:6px; vertical-align:1px; }
+      /* Above the tab bar, which is fixed at the bottom; sized and centred exactly like it. */
+      .sms-bar { position:fixed; left:50%; bottom:84px; transform:translateX(-50%); width:calc(100% - 32px); max-width:448px; display:flex; gap:8px; z-index:41; }
+      .sms-bar .btn { flex:1; margin:0; box-shadow:var(--shadow-md); }
+      .sms-bar .btn-secondary { background:var(--color-surface); }
+      #sms-page { padding-bottom:64px; }
+    </style>
+    <div class="stack" id="sms-page">
+      <div class="card elev-sm sms-head">
+        <h2>From your bank SMS</h2>
+        <p id="sms-intro">Reading…</p>
+      </div>
+      <div id="sms-list" class="stack"></div>
+      <div id="sms-empty" class="empty" hidden></div>
+    </div>
+    <div class="sms-bar" id="sms-bar" hidden>
+      <button class="btn btn-secondary" type="button" id="sms-skip">Skip all</button>
+      <button class="btn btn-primary" type="button" id="sms-add" disabled>Add</button>
+    </div>
+    <script>
+    (function () {
+      var CATS = <?= json_encode($opts, JSON_UNESCAPED_UNICODE) ?>;
+      var CUR = <?= json_encode($currency, JSON_UNESCAPED_UNICODE) ?>;
+      var LOCALE = <?= json_encode($locale) ?>;
+      var list = document.getElementById('sms-list'), empty = document.getElementById('sms-empty'),
+          intro = document.getElementById('sms-intro'), bar = document.getElementById('sms-bar'),
+          addBtn = document.getElementById('sms-add'), skipBtn = document.getElementById('sms-skip');
+      function esc(v) { return String(v).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
+      function money(n) { return CUR + Number(n).toLocaleString(LOCALE, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+      function ymd(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+      function dayLabel(iso) {
+        var t = new Date(), y = new Date(); y.setDate(t.getDate() - 1);
+        if (iso === ymd(t)) return 'Today';
+        if (iso === ymd(y)) return 'Yesterday';
+        var d = new Date(iso + 'T12:00:00');
+        return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) + (d.getFullYear() !== t.getFullYear() ? ' ' + d.getFullYear() : '');
+      }
+      var KIND = { upi: 'UPI', card: 'Card', atm: 'ATM', transfer: 'Transfer', bank: 'Account' };
+
+      if (!window.HLSms) {
+        intro.textContent = 'This works inside the Open Ledger app on Android, where it reads the bank SMS on the phone.';
+        return;
+      }
+      var st; try { st = JSON.parse(HLSms.status()); } catch (e) { st = null; }
+      if (!st || !st.enabled) {
+        intro.textContent = 'Reading bank SMS is switched off. Turn it on from the profile drawer and the debits show up here.';
+        return;
+      }
+      var rows;
+      try { rows = JSON.parse(HLSms.pending(JSON.stringify(CATS.map(function (c) { return { id: c.id, name: c.name }; })))); }
+      catch (e) { rows = []; }
+      if (!rows.length) {
+        intro.textContent = 'Nothing waiting.';
+        empty.hidden = false;
+        empty.innerHTML = 'No new debits in your SMS' + (st.since ? ' since ' + esc(new Date(st.since).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })) : '') + '.'
+          + '<br><button class="btn btn-secondary" type="button" id="sms-rescan" style="margin-top:14px;">Read again</button>';
+        document.getElementById('sms-rescan').onclick = function () { HLSms.scan(); location.reload(); };
+        return;
+      }
+
+      intro.textContent = rows.length + (rows.length === 1 ? ' debit' : ' debits') + ' found. Untick what you do not want, fix a category where the guess is wrong, then Add. The messages themselves stay on this phone.';
+      var h = '', lastDay = '';
+      rows.forEach(function (r, i) {
+        if (r.date !== lastDay) { h += '<div class="sms-day">' + esc(dayLabel(r.date)) + '</div>'; lastDay = r.date; }
+        // Pre-ticked, except a card bill paid from the account — the card's own spends are
+        // already in the list, so adding the bill as well counts the month twice — and a row
+        // the guess could not place at all, which cannot be added until it is placed.
+        var on = !r.cardBill && r.category_id > 0;
+        var title = r.merchant || (r.bank + (r.kind === 'atm' ? ' ATM' : r.kind === 'card' ? ' card' : r.kind === 'upi' ? ' UPI' : ''));
+        var meta = r.bank + (r.account ? ' ··' + r.account : '') + ' · ' + (KIND[r.kind] || r.kind);
+        h += '<div class="card sms-row" data-i="' + i + '">'
+          +    '<label class="sms-top">'
+          +      '<input type="checkbox"' + (on ? ' checked' : '') + '>'
+          +      '<div class="row-main">'
+          +        '<div class="title">' + esc(title) + (r.cardBill ? '<span class="sms-flag">card bill</span>' : '') + '</div>'
+          +        '<div class="sms-meta">' + esc(meta) + '</div>'
+          +      '</div>'
+          +      '<div class="row-amt">' + esc(money(r.amount)) + '</div>'
+          +    '</label>'
+          +    '<select class="input" aria-label="Category">'
+          +      (r.category_id ? '' : '<option value="0" selected>Choose a category</option>')
+          +      CATS.map(function (c) {
+                   return '<option value="' + c.id + '"' + (c.id === r.category_id ? ' selected' : '') + '>'
+                     + (c.depth ? '↳ ' : '') + esc(c.name) + '</option>';
+                 }).join('')
+          +    '</select>'
+          +    '<div class="sms-text">' + esc(r.text) + '</div>'
+          +  '</div>';
+      });
+      list.innerHTML = h;
+      bar.hidden = false;
+      list.querySelectorAll('select').forEach(function (sel) { if (window.hlSelect) hlSelect(sel); });
+
+      function picked() {
+        var out = [];
+        list.querySelectorAll('.sms-row').forEach(function (el) {
+          var r = rows[+el.dataset.i], cb = el.querySelector('input'), sel = el.querySelector('select');
+          var cat = +sel.value;
+          el.classList.toggle('off', !cb.checked);
+          if (cb.checked && cat > 0) out.push({ id: r.id, amount: r.amount, date: r.date, category_id: cat,
+            note: (r.merchant || title(r)).slice(0, 200), merchant: r.merchant, category: sel.options[sel.selectedIndex].text.replace(/^↳ /, '') });
+        });
+        return out;
+      }
+      function title(r) { return r.bank + ' ' + (KIND[r.kind] || r.kind); }
+      function count() {
+        var n = picked().length;
+        addBtn.disabled = n === 0;
+        addBtn.textContent = n ? 'Add ' + n + (n === 1 ? ' expense' : ' expenses') : 'Add';
+      }
+      list.addEventListener('change', count);
+      count();
+
+      // Everything not ticked is skipped, in the same breath: an untick is a decision too, and
+      // a row that stayed behind would be offered again on every open until it was.
+      function finish(added) {
+        var got = {}; added.forEach(function (a) { got[a.id] = true; });
+        var skipped = rows.filter(function (r) { return !got[r.id]; }).map(function (r) { return r.id; });
+        HLSms.done(JSON.stringify(added.map(function (a) { return { id: a.id, merchant: a.merchant, category: a.category }; })), JSON.stringify(skipped));
+      }
+      addBtn.onclick = function () {
+        var items = picked();
+        if (!items.length) return;
+        addBtn.disabled = true; skipBtn.disabled = true;
+        var fd = new FormData();
+        fd.append('_csrf', CSRF);
+        fd.append('items', JSON.stringify(items.map(function (it) {
+          return { id: it.id, amount: it.amount, date: it.date, category_id: it.category_id, note: it.note };
+        })));
+        fetch('/sms/add', { method: 'POST', body: fd })
+          .then(function (r) { return r.ok ? r.json() : r.text().then(function (t) { throw new Error(t.slice(0, 140) || ('Could not save (' + r.status + ')')); }); })
+          .then(function (res) {
+            var bad = {}; (res.failed || []).forEach(function (f) { bad[f.id] = f.error; });
+            finish(items.filter(function (it) { return !bad[it.id]; }));
+            if (res.failed && res.failed.length) toast('Not added: ' + res.failed[0].error, 'error');
+            // The flash the server set says how many landed; History is where they landed.
+            setTimeout(function () { goReplace(res.added ? '/history' : '/sms'); }, res.failed && res.failed.length ? 1600 : 0);
+          })
+          .catch(function (e) {
+            toast(e.message || 'Could not save. Check your connection.', 'error');
+            addBtn.disabled = false; skipBtn.disabled = false;
+          });
+      };
+      skipBtn.onclick = function () { finish([]); goReplace('/'); };
+    })();
+    </script>
+    <?php
+    layout($db, $user, 'sms', ob_get_clean(), '/sms');
+}
+
 function renderTerms(PDO $db, array $user): void {
     layout($db, $user, '', termsBody(), '/terms');
 }

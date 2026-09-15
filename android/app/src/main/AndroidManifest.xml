@@ -5,6 +5,10 @@
     <!-- Loopback sockets and, when the user asks for it, the Drive backup upload.
          Nothing else leaves the device. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Expenses read out of bank SMS. Asked for at runtime, from the drawer, and only then;
+         the inbox is read natively and stays on the phone (SmsBridge). Play's SMS policy
+         wants a permissions declaration for this at release — see ANDROID.md. -->
+    <uses-permission android:name="android.permission.READ_SMS" />
 
     <application
         android:label="@string/app_name"

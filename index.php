@@ -931,6 +931,47 @@ if (PHP_SAPI === 'cli') {
             ? $line('OK',   'the drawer\'s watch panel is behind FEATURE_WEAR, separate from the website\'s device list')
             : $line('FAIL', 'the drawer\'s two "what can read this ledger" panels are no longer separately gated');
 
+        // ── Expenses from bank SMS ───────────────────────────────────────
+        // The rows the phone reads out of the inbox are filed through the same function as
+        // the form and the watch. A handler with its own INSERT would be a third set of rules
+        // for what an expense is, which the two existing ones exist to prevent.
+        $smsAt  = strpos($src, "case '/sms/add':");
+        $smsBlk = $smsAt === false ? '' : substr($src, $smsAt, (strpos($src, "case '/expenses':", $smsAt) ?: $smsAt) - $smsAt);
+        ($smsBlk !== '' && str_contains($smsBlk, 'createExpense(') && !str_contains($smsBlk, 'INSERT INTO'))
+            ? $line('OK',   '/sms/add files every row through createExpense(), same as the form and the watch')
+            : $line('FAIL', '/sms/add is missing or inserts into expenses on its own');
+
+        // Like the ledger switch, the SMS panel has to ship in BOTH builds — online, the drawer
+        // is the website's — and so must be gated on the bridge, never on a FEATURE_ flag.
+        $smsPanel = strpos($vsrc, 'id="sms-panel"');
+        $smsInFlag = $smsPanel !== false && preg_match('~if \(FEATURE_\w+\):(?:(?!endif;).)*id="sms-panel"~s', $vsrc);
+        ($smsPanel !== false && str_contains($vsrc, 'window.HLSms') && !$smsInFlag
+            && str_contains($vsrc, "location.pathname === '/sms'"))
+            ? $line('OK',   'the bank-SMS panel and pill ship in both builds, gated on the bridge rather than a flag')
+            : $line('FAIL', 'the bank-SMS panel is missing, behind a feature flag, or the pill would show on the review page itself');
+
+        // A JavascriptInterface is handed to every page the WebView loads, and in online mode
+        // that includes Google's sign-in. Each method that hands over SMS content or changes
+        // what is read must refuse a page that is not ours; status() alone may answer anyone.
+        $sb = (string)@file_get_contents(__DIR__ . '/android/app/src/main/java/com/xpertxyz/ledger/SmsBridge.kt');
+        $mf = (string)@file_get_contents(__DIR__ . '/android/app/src/main/AndroidManifest.xml');
+        if ($sb === '') {
+            $line('WARN', 'SmsBridge.kt not readable — cannot check the bridge guards its methods');
+        } else {
+            $unguarded = [];
+            preg_match_all('~@JavascriptInterface\s+fun (\w+)\([^)]*\)[^{=]*[{=]\s*([^\n]*)~', $sb, $jm, PREG_SET_ORDER);
+            foreach ($jm as $x) {
+                if ($x[1] === 'status') continue;
+                if (!str_contains($x[2], 'allowed()')) $unguarded[] = $x[1];
+            }
+            (count($jm) >= 5 && !$unguarded && str_contains($sb, 'fun allowed(): Boolean = activity.onOurPage()'))
+                ? $line('OK',   'every SmsBridge method but status() refuses a page that is not ours (' . count($jm) . ' checked)')
+                : $line('FAIL', 'SmsBridge hands SMS content to any page: ' . ($unguarded ? implode(', ', $unguarded) : 'guard not found'));
+            str_contains($mf, 'android.permission.READ_SMS')
+                ? $line('OK',   'the manifest declares READ_SMS for the bridge')
+                : $line('FAIL', 'READ_SMS is not in the manifest — the bridge would throw on every scan');
+        }
+
         // ── Paired devices ───────────────────────────────────────────────
         // A 'full' token is a signed-in browser. Everything below is what keeps one from
         // being handed out by accident.
@@ -1155,6 +1196,7 @@ if (PHP_SAPI === 'cli') {
                 'terms'     => ['renderTerms',     [$db, $stub]],
                 'delacct'   => ['renderDeleteAccount', [$db, $stub]],
                 'goals'     => ['renderGoalsIndex', [$db, $stub, false]],
+                'sms'       => ['renderSmsReview', [$db, $stub]],
             ] as $name => [$fn, $args]) {
                 ob_start(); $fn(...$args); $pages[$name] = (string)ob_get_clean();
             }
@@ -2238,6 +2280,41 @@ if ($method === 'POST') {
                 flash('success', 'Removed from this ledger');
                 redirect($_POST['back'] ?? '/');
 
+            case '/sms/add':
+                // Rows the phone read out of bank SMS and the household ticked on /sms. Each
+                // goes through createExpense() like the form and the watch, so the daily cap,
+                // the amount rules and the member attribution cannot drift. One bad row — a
+                // category deleted meanwhile, a note too long — fails alone; the rest land, and
+                // the page is told which did not so it keeps offering them.
+                $rows = json_decode((string)($_POST['items'] ?? ''), true);
+                if (!is_array($rows) || $rows === [] || count($rows) > $L['expenses_per_day_max']) {
+                    throw new UserErr('Nothing to add.');
+                }
+                $added = 0; $failed = [];
+                // One transaction for the lot: on SQLite every INSERT outside one is its own
+                // fsync, and a week of SMS is fifty of them.
+                $db->beginTransaction();
+                foreach ($rows as $i => $r) {
+                    if (!is_array($r)) continue;
+                    try {
+                        createExpense($db, $config, $hid, $uid, $role, [
+                            'amount'      => (string)($r['amount'] ?? ''),
+                            'category_id' => (int)($r['category_id'] ?? 0),
+                            'note'        => (string)($r['note'] ?? ''),
+                            'date'        => (string)($r['date'] ?? today()),
+                        ]);
+                        $added++;
+                    } catch (UserErr $e) {
+                        $failed[] = ['id' => (string)($r['id'] ?? $i), 'error' => $e->getMessage()];
+                    }
+                }
+                $db->commit();
+                if ($added > 0) flash('success', "Added $added " . ($added === 1 ? 'expense' : 'expenses') . ' from SMS');
+                header('Content-Type: application/json; charset=utf-8');
+                header('Cache-Control: no-store');
+                echo json_encode(['added' => $added, 'failed' => $failed], JSON_UNESCAPED_UNICODE);
+                exit;
+
             case '/expenses':
                 // The watch posts the same expense through api.php. Both go through
                 // createExpense() so neither can end up with its own idea of the rules.
@@ -2911,6 +2988,9 @@ switch ($path) {
     case '/terms':     renderTerms($db, $user); break;
     case '/ledgers':   renderLedgers($db, $user); break;
     case '/goals':     renderGoalsIndex($db, $user, isset($_GET['archived'])); break;
+    // The phone app's review of debits read out of bank SMS. Served by both ledgers: the rows
+    // come from the WebView bridge, so in a browser the page only explains itself.
+    case '/sms':       renderSmsReview($db, $user); break;
 
     // This ledger as a SQLite file the phone can adopt as its own. Fetched by the Android app
     // while it is online and kept beside its local ledger, so that swapping to it later is a

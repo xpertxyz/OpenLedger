@@ -402,6 +402,84 @@ No cron, no WorkManager, no foreground service. This is the one place where Andr
 
 ---
 
+## Expenses from bank SMS
+
+Every Indian bank, card and UPI provider sends a plain SMS for each debit. Switched on from the
+drawer's **Bank SMS** panel, the app reads those on every open, keeps the debits, and offers
+them on `/sms` as a ticked list — merchant, amount, day, and a category guessed from the
+household's own list — with one **Add** button. Ticked rows go to `POST /sms/add`, which files
+each one through `createExpense()`, the same function as the Add tab and the watch.
+
+It works on both ledgers without a second implementation: the page and the drawer panel are
+views.php, served by whichever ledger is on, and `window.HLSms` is injected into the WebView
+either way. Online mode needs the website deployed with this views.php, nothing more.
+
+```
+ onResume ─► SmsBridge.scanIfEnabled()          (IO thread)
+              │  content://sms/inbox, date > cursor
+              │  SmsParser.parse()  → amount, debit/credit, merchant, account, ref, date, kind
+              │  debits → files/sms-pending.json ; cursor = newest date read
+              ▼
+         found any? ──► web.loadUrl(origin + "/sms")
+                                │  HLSms.pending(categories) → rows + SmsCategorizer's guess
+                                │  Add N ──► POST /sms/add ──► createExpense() × N
+                                └─ HLSms.done(added, skipped): learn merchant → category, drop rows
+```
+
+Things that are decided, and why:
+
+- **Read once.** The cursor is the arrival time of the newest SMS processed; a scan reads
+  `date > cursor` and nothing else. Rows wait in the file until added or skipped, so closing the
+  app mid-review loses nothing and re-reads nothing. The first scan looks back **seven days**;
+  after that, only forward. Turning the feature off keeps the cursor, so off-and-on again
+  re-offers nothing; turning it on months later pulls a stale cursor forward to a week back
+  rather than replaying the gap. A phone merely left unopened for ten days reads all ten.
+- **Untick is a decision.** Add files the ticked rows and skips the rest in the same breath;
+  a row that stayed behind would otherwise be offered on every open until it was dealt with.
+  While rows wait, every page shows a pill — *3 debits from SMS · Review*.
+- **The parser is regexes with a corpus, not a model.** `SmsParser.kt` is pure Kotlin, and
+  `SmsParserTest.kt` holds one message per bank template it reads (HDFC, SBI, ICICI, Axis,
+  Kotak, PNB, BoB, IDFC, Yes, IndusInd, Federal, SBI Card, Amex …) and one per thing it must
+  refuse: OTPs that quote the amount they protect, bills that are due, autopay warnings for next
+  week, requests, failures, balances, promotions, and anything from a phone number or a `-P`
+  header. Add the message to the test first, then the phrase to the regex. What the parser
+  cannot know — which household category `q1234567@ybl` is — no small model knows either, so
+  it is learned instead: every Add records merchant → category, and that wins next time.
+  `gradle :app:testDebugUnitTest` runs both in seconds, no device needed.
+- **A card bill paid from the account is offered unticked** and tagged *card bill*. The card's
+  own spends are already in the list, so adding the bill as well counts the month twice — the
+  README's rule that a bill is one ordinary expense still holds for households whose card sends
+  no per-swipe alert; they tick it.
+- **Every bridge method but `status()` refuses a page that is not ours.** A JavascriptInterface
+  is handed to every page the WebView loads, and online mode includes Google's sign-in. The
+  guard reads a URL kept by `onPageStarted`, because `WebView.getUrl()` may not be called from
+  the bridge's thread. `--preflight` checks the guard is still on every method.
+- **Nothing leaves the phone on its own.** The inbox is read natively; the page gets parsed rows
+  and enough of the text to recognise them; what the household ticks is posted to the ledger
+  it is looking at and nowhere else.
+
+### Play policy
+
+`READ_SMS` is a restricted permission. Play's SMS and Call Log policy permits it for personal
+finance apps that turn transaction messages into expense records, which is exactly this — but
+it is granted through the **Permissions Declaration Form** in Play Console at the next release,
+with the drawer panel and `/sms` as the demonstration, and the **Data Safety** form must list
+SMS as collected, on-device, not shared. Skip either and the release is rejected, not the
+feature.
+
+### Trying it on the emulator
+
+The emulator console delivers real SMS into the inbox, so the whole path runs without a SIM:
+
+```bash
+adb emu sms send VM-HDFCBK "Sent Rs.500.00 From HDFC Bank A/C x1234 To SWIGGY On 15/09/26 Ref 123456789012"
+adb shell pm grant com.xpertxyz.ledger android.permission.READ_SMS   # or answer the prompt
+```
+
+Open the drawer, **Read my bank SMS**, and `/sms` opens with the row. A debug build exposes the
+WebView over `webview_devtools_remote_<pid>`; `Runtime.evaluate` of `HLSms.status()` from there
+is the quickest way to see the cursor, the count waiting and how many credits were left alone.
+
 ## Updates ship through Play
 
 The app does **not** fetch code from git at runtime. That was considered and rejected:

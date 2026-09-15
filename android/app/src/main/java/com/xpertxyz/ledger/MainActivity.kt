@@ -41,6 +41,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
 
@@ -63,6 +64,7 @@ class MainActivity : FragmentActivity() {
     private lateinit var server: PhpServer
     private lateinit var updates: UpdateBridge
     private lateinit var sync: SyncBridge
+    private lateinit var sms: SmsBridge
     private lateinit var web: WebView
     private lateinit var shell: FrameLayout
     private lateinit var pull: SwipeRefreshLayout
@@ -75,6 +77,14 @@ class MainActivity : FragmentActivity() {
     private lateinit var updLater: Button
     private lateinit var updGo: Button
     private lateinit var authorizeLauncher: ActivityResultLauncher<IntentSenderRequest>
+    private lateinit var smsPermission: ActivityResultLauncher<String>
+    // What the WebView is showing, kept by hand because getUrl() may only be called on the
+    // main thread and the bridges are called on the WebView's own JavaScript thread. Written
+    // in onPageStarted, which fires before the new page runs any script of its own.
+    @Volatile private var pageUrl: String? = null
+    // A scan found new rows before the local interpreter was serving: the first page loaded
+    // is then the review, not the Add tab.
+    @Volatile private var smsReviewDue = false
 
     private fun prefs() = getSharedPreferences(PREFS, MODE_PRIVATE)
 
@@ -165,6 +175,11 @@ class MainActivity : FragmentActivity() {
         server = PhpServer(this)
         updates = UpdateBridge(this, ::renderUpdate).also { it.start() }
         sync = SyncBridge(this, server)
+        sms = SmsBridge(this)
+        smsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+            sms.onPermission(ok)
+            onSmsAccessDecided()
+        }
 
         // Google's Drive consent coming back. Every branch has to write something down and
         // repaint: a sheet that was dismissed used to leave the panel exactly as it was, which
@@ -194,10 +209,20 @@ class MainActivity : FragmentActivity() {
             // Everything is served from 127.0.0.1; anything else is a link the user tapped and
             // belongs in a browser, not inside a window that holds their ledger.
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                    pageUrl = url
+                }
+
                 // Not on onPageStarted's timer or a delay: the spinner belongs on screen for
                 // exactly as long as the load takes, which only the WebView knows.
                 override fun onPageFinished(view: WebView?, url: String?) {
+                    pageUrl = url
                     pull.isRefreshing = false
+                    // A scan that finished before there was a page to move away from: move now.
+                    if (smsReviewDue && url != null && onOurPage() && !url.contains("/sms")) {
+                        smsReviewDue = false
+                        view?.loadUrl(server.origin + "/sms")
+                    }
                     // The snapshot's other cue. onResume fires before the WebView has any
                     // cookies, so on the launch someone actually signs in on, this is the
                     // first moment there is a session to fetch with. Debounced inside, so
@@ -292,6 +317,9 @@ class MainActivity : FragmentActivity() {
             // The online ledger's snapshot, and the button that adopts it. Both ledgers'
             // drawers reach for this, the same way they reach for HLMode.
             addJavascriptInterface(sync, "HLSync")
+            // Expenses read out of bank SMS. Both ledgers' pages reach for it — the review list
+            // and the drawer panel are views.php, served by whichever ledger is on.
+            addJavascriptInterface(sms, "HLSms")
         }
 
         // The insets go on a container, not on the WebView. A WebView accepts setPadding and
@@ -486,6 +514,47 @@ a{display:inline-block;background:${hex(accent)};color:${hex(bg)};padding:10px 2
         web.evaluateJavascript("$fn && $fn(" + org.json.JSONObject.quote(arg) + ")", null)
     }
 
+    /**
+     * [onSite], for a bridge method that has to answer synchronously from the JavaScript
+     * thread. SmsBridge hands over the household's bank messages, and this is what stops a
+     * page that is not ours — Google's sign-in, in online mode — from asking for them.
+     */
+    fun onOurPage(): Boolean =
+        pageUrl?.let { it.startsWith(AppMode.SITE) || (server.port != 0 && it.startsWith(server.origin)) } == true
+
+    /** The drawer's "Read my bank SMS". Already granted means the household turned it off and on again. */
+    fun requestSmsAccess() {
+        if (sms.granted()) { sms.onPermission(true); onSmsAccessDecided() }
+        else smsPermission.launch(android.Manifest.permission.READ_SMS)
+    }
+
+    /** Granted or refused, the panel has to be redrawn; granted also means the first week is read now. */
+    private fun onSmsAccessDecided() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val found = sms.scanIfEnabled()
+            withContext(Dispatchers.Main) { if (found > 0) openSmsReview() else web.reload() }
+        }
+    }
+
+    /**
+     * Show the review list. Only over a page of ours: in online mode the WebView may be on
+     * Google's sign-in, and a scan that finishes then is left for the pill on the next page.
+     * In local mode before the interpreter is up there is no page yet, so the first load is
+     * pointed here instead of at the Add tab.
+     */
+    private fun openSmsReview() {
+        val online = AppMode.isOnline(this)
+        if (!onOurPage()) {
+            // Local mode: there is no page yet — the interpreter is still coming up, or the
+            // first load has not begun — so serveLocal() or onPageFinished() picks this up.
+            // Online on somebody else's page, it is left for the pill on the next page of ours.
+            if (!online) smsReviewDue = true
+            return
+        }
+        smsReviewDue = false
+        web.loadUrl((if (online) AppMode.SITE else server.origin) + "/sms")
+    }
+
     fun restartForModeChange() {
         runCatching { server.stop() }
         val i = Intent(this, MainActivity::class.java)
@@ -509,7 +578,8 @@ a{display:inline-block;background:${hex(accent)};color:${hex(bg)};padding:10px 2
         // the safety net for the one case that can move it: the held port being taken by
         // something else while the app was in the background.
         if (web.url == null || web.url?.startsWith(server.origin) != true) {
-            web.loadUrl(server.origin + "/")
+            web.loadUrl(server.origin + (if (smsReviewDue) "/sms" else "/"))
+            smsReviewDue = false
         }
     }
 
@@ -604,6 +674,11 @@ a{display:inline-block;background:${hex(accent)};color:${hex(bg)};padding:10px 2
         // And refresh the online ledger's snapshot, so the drawer's "use this copy" button is
         // never offering something from days ago. Debounced inside, and a no-op in local mode.
         lifecycleScope.launch(Dispatchers.IO) { sync.fetch(force = false) }
+        // Read whatever bank SMS arrived since last time. One indexed query when nothing did;
+        // when something did, the review list is the first thing on screen.
+        lifecycleScope.launch(Dispatchers.IO) {
+            if (sms.scanIfEnabled() > 0) withContext(Dispatchers.Main) { openSmsReview() }
+        }
     }
 
     /**
