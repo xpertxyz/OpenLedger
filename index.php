@@ -2811,11 +2811,18 @@ if ($method === 'POST') {
                     flash('error', 'Keep at least one investment type.');
                     redirect($_POST['back'] ?? '/');
                 }
-                // Refuse if any investment still uses this type — silent deletion would surprise the user.
+                // The dialog's "also delete its entries" box. Owner only: those entries may be
+                // anyone's, and only the owner may delete an entry somebody else added.
+                $cascade = !empty($_POST['cascade']);
+                if ($cascade && $role !== ROLE_OWNER) {
+                    throw new UserErr("Only the ledger owner can delete a type's entries with it.");
+                }
+                // Without the box, refuse if any investment still uses this type — silent
+                // deletion would surprise the user.
                 $nameStmt = $db->prepare("SELECT name FROM investment_types WHERE id = ? AND household_id = ?");
                 $nameStmt->execute([$id, $hid]);
                 $typeName = (string)$nameStmt->fetchColumn();
-                if ($typeName !== '') {
+                if ($typeName !== '' && !$cascade) {
                     $useStmt = $db->prepare("SELECT COUNT(*) FROM investments WHERE household_id = ? AND type = ?");
                     $useStmt->execute([$hid, $typeName]);
                     $inUse = (int)$useStmt->fetchColumn();
@@ -2826,6 +2833,14 @@ if ($method === 'POST') {
                 }
                 $db->beginTransaction();
                 try {
+                    // Only the entries filed under this exact name. A sub-type's entries stay:
+                    // the sub-type itself survives, promoted below.
+                    $gone = 0;
+                    if ($cascade && $typeName !== '') {
+                        $del = $db->prepare("DELETE FROM investments WHERE household_id = ? AND type = ?");
+                        $del->execute([$hid, $typeName]);
+                        $gone = $del->rowCount();
+                    }
                     // Sub-types outlive their parent at top level, or their money would roll up
                     // into a row that no longer exists.
                     $db->prepare("UPDATE investment_types SET parent_id = NULL WHERE parent_id = ? AND household_id = ?")
@@ -2834,7 +2849,9 @@ if ($method === 'POST') {
                        ->execute([$id, $hid]);
                     $db->commit();
                 } catch (Throwable $e) { $db->rollBack(); throw $e; }
-                flash('success', 'Investment type removed');
+                flash('success', $gone > 0
+                    ? "Investment type removed, with its $gone " . ($gone === 1 ? 'entry' : 'entries')
+                    : 'Investment type removed');
                 redirect($_POST['back'] ?? '/');
 
             case '/investment-types/parent':

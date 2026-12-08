@@ -5889,6 +5889,33 @@ function renderOrganiseInvest(PDO $db, array $user): void {
     usort($tops, fn($a, $b) => ($kidCount[(int)$b['id']] ?? 0) <=> ($kidCount[(int)$a['id']] ?? 0));
     $canDelete = count($types) > 1;
 
+    // One delete dialog for a type and a sub-type alike. $nOwn is what is filed under this exact
+    // name — a parent's sub-types survive with their own entries, so theirs never count. Delete is
+    // refused while any remain, unless the box is ticked; only the owner gets the box, because
+    // those entries may be other people's (the server enforces the same rule).
+    $isOwner   = ($user['role'] ?? ROLE_MEMBER) === ROLE_OWNER;
+    $deleteDlg = function (array $t, int $nOwn, int $nKids) use ($isOwner): array {
+        $entries = $nOwn === 1 ? '1 entry' : "$nOwn entries";
+        $body = $nOwn === 0 ? 'Nothing is logged under it.'
+              : ($isOwner
+                  ? "It holds $entries. Tick the box to delete them with it — otherwise this is refused, so move them into another type first."
+                  : "It still holds $entries, so this will be refused — move them into another type first.");
+        if ($nKids > 0) {
+            $body .= $nKids === 1 ? ' Its sub-type moves back to top level, keeping its entries.'
+                                  : " Its $nKids sub-types move back to top level, keeping their entries.";
+        }
+        return [
+            "action" => "/investment-types/delete",
+            "id"     => (int)$t['id'],
+            "back"   => "/organise-invest",
+            "csrf"   => csrfToken(),
+            "title"  => "Delete " . $t['name'] . "?",
+            "body"   => $body,
+            "extra"  => $isOwner && $nOwn > 0 ? "Also delete its $entries" : '',
+            "ok"     => "Delete",
+        ];
+    };
+
     ob_start();
     ?>
     <div class="month-switch">
@@ -5955,22 +5982,7 @@ function renderOrganiseInvest(PDO $db, array $user): void {
             <?php endif; ?>
             <?php if ($canDelete): ?>
               <button type="button" class="icon-btn" aria-label="Delete <?= h($t['name']) ?>"
-                      onclick='askConfirm(<?= h(json_encode([
-                          "action" => "/investment-types/delete",
-                          "id"     => (int)$t['id'],
-                          "back"   => "/organise-invest",
-                          "csrf"   => csrfToken(),
-                          "title"  => "Delete " . $t['name'] . "?",
-                          // Deletion is refused server-side while anything still names the type,
-                          // so the dialog says which it will be rather than promising either.
-                          "body"   => ($nAll === 0
-                                        ? 'Nothing is logged under it.'
-                                        : "It still holds $nAll entr" . ($nAll === 1 ? 'y' : 'ies')
-                                          . ', so this will be refused — move them into another type first.')
-                                      . ($list ? ' Its ' . (count($list) === 1 ? 'sub-type moves' : count($list) . ' sub-types move')
-                                               . ' back to top level.' : ''),
-                          "ok"     => "Delete",
-                      ])) ?>)'><?= icon('trash-2', 14) ?></button>
+                      onclick='askConfirm(<?= h(json_encode($deleteDlg($t, (int)($counts[$t['name']] ?? 0), count($list)))) ?>)'><?= icon('trash-2', 14) ?></button>
             <?php endif; ?>
           </div>
           <div class="tree-metaline">
@@ -6009,17 +6021,7 @@ function renderOrganiseInvest(PDO $db, array $user): void {
                       ])) ?>)'><?= icon('corner-left-up', 14) ?></button>
               <?php if ($canDelete): ?>
                 <button type="button" class="icon-btn" aria-label="Delete <?= h($k['name']) ?>"
-                        onclick='askConfirm(<?= h(json_encode([
-                            "action" => "/investment-types/delete",
-                            "id"     => (int)$k['id'],
-                            "back"   => "/organise-invest",
-                            "csrf"   => csrfToken(),
-                            "title"  => "Delete " . $k['name'] . "?",
-                            "body"   => $nK === 0 ? 'Nothing is logged under it.'
-                                      : "It still holds $nK entr" . ($nK === 1 ? 'y' : 'ies')
-                                        . ', so this will be refused — move them into another type first.',
-                            "ok"     => "Delete",
-                        ])) ?>)'><?= icon('trash-2', 14) ?></button>
+                        onclick='askConfirm(<?= h(json_encode($deleteDlg($k, $nK, 0))) ?>)'><?= icon('trash-2', 14) ?></button>
               <?php endif; ?>
             </div>
           <?php endforeach; ?>
