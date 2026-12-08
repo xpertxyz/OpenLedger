@@ -111,8 +111,8 @@ and ledger sharing, which the phone build compiles out.
 The fastest path if you already have PHP 8.1+ and a MySQL/MariaDB running locally.
 
 ```bash
-git clone https://github.com/xpertxyz/HomeLedger
-cd HomeLedger
+git clone https://github.com/xpertxyz/OpenLedger
+cd OpenLedger
 
 # 1) Create the database (empty; schema self-installs on first request)
 mysql -u root -e "CREATE DATABASE homeledger CHARACTER SET utf8mb4;
@@ -462,11 +462,11 @@ Coding style:
 
 ## License
 
-MIT. See `LICENSE` (add one if forking).
+MIT. See [LICENSE](LICENSE).
 
 ---
 
 <p align="center">
   Built by <a href="https://xpertxyz.in"><strong>XpertXYZ</strong></a> — digital solutions across platforms.<br>
-  <sub>Live at <a href="https://ledger.xpertxyz.com">ledger.xpertxyz.com</a> · Source at <a href="https://github.com/xpertxyz/HomeLedger">github.com/xpertxyz/HomeLedger</a></sub>
+  <sub>Live at <a href="https://ledger.xpertxyz.com">ledger.xpertxyz.com</a> · Source at <a href="https://github.com/xpertxyz/OpenLedger">github.com/xpertxyz/OpenLedger</a></sub>
 </p>

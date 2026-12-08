@@ -36,15 +36,21 @@ install — but the list is still the thing to edit.
 
 ---
 
-### The watch is not part of this
+### Where the watch fits
 
-There is a Wear OS module at `android/wear`, and it has nothing to do with the app described
-above. It is an HTTPS client of the **website**, so it reads and writes the MySQL ledger, not
-the SQLite file on this phone. The two share a Play listing, a package name and a palette, and
-no data at all. See [WEAR.md](WEAR.md).
+The Wear OS module at `android/wear` is its own app, and it reads one of two ledgers, chosen in
+its settings. See [WEAR.md](WEAR.md).
 
-That is also why there is no Data Layer code anywhere in `android/app`: Wear OS proxies TCP
-through the paired phone by itself, so the watch reaches the website with no help from us.
+- **Online**: an HTTPS client of the **website**, so it reads and writes the MySQL ledger. This
+  needs nothing from `android/app`: Wear OS proxies TCP through the paired phone by itself.
+- **Phone**: the SQLite ledger on this phone. Loopback does not leave the device, so the watch
+  asks over the Data Layer instead. `LedgerWearService` answers by running
+  `index.php --wear-summary` / `--wear-add` through `PhpServer.cli()`, which works with the app
+  closed. The phone advertises the `open_ledger_phone` capability (`res/values/wear.xml`), and
+  `WearBridge` lists the paired watches in the drawer when `HL_WEAR=1`.
+
+Both modes return the same JSON, from the same `watchSummary()` and `createExpense()`. They are
+separate ledgers, though: switching modes moves no data between them.
 
 ## Build
 
@@ -462,10 +468,18 @@ Things that are decided, and why:
 
 `READ_SMS` is a restricted permission. Play's SMS and Call Log policy permits it for personal
 finance apps that turn transaction messages into expense records, which is exactly this — but
-it is granted through the **Permissions Declaration Form** in Play Console at the next release,
-with the drawer panel and `/sms` as the demonstration, and the **Data Safety** form must list
-SMS as collected, on-device, not shared. Skip either and the release is rejected, not the
-feature.
+it is granted through the **Permissions Declaration Form** in Play Console at the next release.
+Core functionality: **SMS based money management**, that one alone. Point the reviewer at the
+drawer panel and `/sms`. Three things the review checks:
+
+- **Prominent disclosure before the prompt.** The drawer panel is it: it names the data (the
+  bank's SMS), what it is for, that it stays on the phone, and the permission is only asked
+  for on the button under that text. Do not move the request anywhere earlier.
+- **The privacy policy names it.** The listing's policy URL has to say the app reads bank SMS
+  on the device to suggest expenses and sends none of it anywhere.
+- **Data safety.** Play counts data as *collected* only when it leaves the device. The SMS
+  text never does, so it is not declared; the expense rows the user ticks are their own ledger
+  entries, already covered by what the form says about the ledger.
 
 ### Trying it on the emulator
 

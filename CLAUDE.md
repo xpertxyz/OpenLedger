@@ -4,29 +4,42 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-A **design handoff bundle**, not an application. There is no build, test, lint, package manager, or backend here — nothing to run except opening the HTML in a browser.
+**Open Ledger**, an open-source (MIT) household ledger: expenses, earnings, investments,
+recurring items, investment goals, and a ledger shared with family. Plain PHP — no framework,
+no build step, no package manager, no dependencies. One codebase ships three ways:
 
-- `Home Expense Tracker.dc.html` — interactive prototype in a proprietary component-streaming format (`<x-dc>`, `<sc-if>`, `{{ ... }}` bindings). It references `./support.js` and `_ds/organic-.../{styles.css,_ds_bundle.js}` which are **not vendored in this repo** — the file only renders inside the design tool that produced it. Treat it as a **spec to read**, not code to execute or edit.
-- `design-tokens/styles.css` — the real, standalone stylesheet. This is the source of truth for every color/type/spacing/radius/shadow value and for the `.btn / .card / .tag / .dialog / .input / .field / .seg` component classes the production app must use.
-- `design-tokens/organic-design-system-guide.md` — written rules for the "Organic" design system (usage do's/don'ts, ramp semantics, interaction states).
-- `README.md` — the handoff brief: screens, behaviors, data model, and the recommended production stack.
+- **Website**: PHP + MySQL on shared hosting, Google One Tap sign-in. `.htaccess` routes every
+  request through `index.php`; `router.php` does the same for `php -S` locally.
+- **Android app** (`android/app`): the same PHP files are copied into the APK, served by a
+  bundled PHP interpreter over loopback to a WebView, against a SQLite file. See `ANDROID.md`.
+- **Wear OS app** (`android/wear`): native Kotlin, a client of the website's `/api/*` or of the
+  phone app over the Data Layer. See `WEAR.md`.
 
-## When the user asks to "build the app"
+| File | Role |
+|---|---|
+| `index.php` | CLI modes (`--selfcheck`, `--preflight`, `--cron`, `--backup`, `--restore`, `--wear-*`), then the request flow: POST handlers in one `switch`, GET pages in another. |
+| `lib.php` | Schema + migrations, DB bootstrap, dialect helpers, auth/CSRF/rate limit, permissions, recurring sweep. |
+| `views.php` | All rendering (`render*()`), themes, the inline `SVG_SPRITE` the app draws icons from. |
+| `goals.php` | Investment goals. `goalProject()` is pure and asserted in `goalsSelfcheck()`. |
+| `api.php` | The watch's bearer-token API. |
 
-The intended output is a **new project in a real stack** that reproduces the prototype. Per README.md:
+`README.md` covers features, architecture and the behaviours worth knowing; `docs/DESIGN.md` is
+the original handoff brief, `docs/DEPLOY.md` the deploy checklist, `docs/plans/` designs not yet
+built. `Home Expense Tracker.dc.html` is the original prototype in a design-tool format that only
+renders inside that tool — read it as a spec, never edit it.
 
-- Recommended: **PHP + SQLite** (no framework or Slim), zero build step, drop-in on shared hosting.
-- Alternative: **Node + Express + better-sqlite3**, only if the host reliably keeps a persistent process alive.
-- **Skip WordPress.** The README rejects it explicitly.
-- Server-render the four tabs, or ship a small React/Vue bundle if client state is preferred. Move all state out of `localStorage` into the tables listed in README.md § State Management.
+**Adding a PHP file that `index.php` requires means adding it to `phpAppFiles` in
+`android/app/build.gradle.kts`**, or every page on the phone answers 500. `--preflight` checks this.
 
-The production app must **link `design-tokens/styles.css` verbatim** (or port its `:root` tokens into the target theme system) and consume `var(--color-*)`, `var(--font-*)`, `var(--space-*)`, `var(--radius-*)`, `var(--shadow-*)` rather than hard-coding values. This is a hard rule from the design-system guide.
+Run it locally: `DB_DRIVER=sqlite DB_PATH=/tmp/demo.db php tests/demo-seed.php`, then the same
+env with `php -S 127.0.0.1:8152 router.php`. `--preflight` also runs `--selfcheck` with
+assertions on. Android unit tests: `cd android && ./gradlew test`.
 
 ## Non-obvious behavior rules
 
-Two rules in README.md are easy to miss and will be gotten wrong by default:
+Two rules in docs/DESIGN.md are easy to miss and will be gotten wrong by default:
 
-1. **Recurring → expense auto-posting.** A recurring item does *not* create an expense when created/edited. It only posts once `next_date` has actually passed, then loops forward through any missed periods. In production this must be a **server-side scheduled job** (cron / queue worker, at least daily), not a client tick.
+1. **Recurring → expense auto-posting.** A recurring item does *not* create an expense when created/edited. It only posts once `next_date` has actually passed, then loops forward through any missed periods. `sweepRecurring()` does this from the daily `--cron`, and opportunistically on authed requests (on Android, the first request after launch) — never from a client tick.
 2. **Credit-card bills are ordinary expenses.** No separate statement-import entity; the household logs the bill as one expense on the day it's paid. Don't invent a statement-reconciliation feature.
 
 Also: Save buttons must be **disabled** until valid (amount > 0, non-empty names) — not just no-op. Every list row deletes immediately on trash click (no confirm) in the prototype; adding a confirm dialog for destructive actions is acceptable.
@@ -57,5 +70,7 @@ Verify both before shipping: `php index.php --preflight` and
 `php tests/dual-driver.php` under each driver — the two reports must be byte-identical.
 
 ## Editing the design tokens
+
+The app links `design-tokens/styles.css` verbatim and consumes `var(--color-*)`, `var(--font-*)`, `var(--space-*)`, `var(--radius-*)`, `var(--shadow-*)` — never hard-code those values. This is a hard rule from `design-tokens/organic-design-system-guide.md`.
 
 If asked to change the look, edit the `:root` variables at the top of `design-tokens/styles.css` — the tonal ramps (`--color-accent-100..900`, `--color-accent-2-100..900`, `--color-neutral-100..900`) are generated in OKLCH on one shared lightness scale, so preserve that relationship when adjusting: don't tweak a single step in isolation.

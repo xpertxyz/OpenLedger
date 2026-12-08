@@ -2090,7 +2090,7 @@ function renderProfileDrawer(PDO $db, array $user, string $requestUri): void {
 // is_dark from.
 function renderLanding(): void {
     $origin = originUrl();
-    $repo   = 'https://github.com/xpertxyz/HomeLedger';
+    $repo   = 'https://github.com/xpertxyz/OpenLedger';
     ?>
 <!doctype html>
 <html lang="en"><head>
