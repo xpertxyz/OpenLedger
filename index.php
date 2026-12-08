@@ -254,6 +254,14 @@ if (PHP_SAPI === 'cli') {
         assert($viaKids['SIP']['amt'] === 2400.0);
         assert($viaKids['SIP']['target'] === 5000.0);
         assert($viaKids['SIP']['children'] === [['name' => 'Nifty', 'amt' => 2400.0]]);  // no Direct line
+        // The Invest type filter: a parent brings its sub-types, a sub-type lights its parent's
+        // pill but matches only itself, and an id from another household resets to All.
+        $tree = categoryTree(array_values($tt));
+        assert(typeFilter($tree, 1)  === [1, 1, ['SIP', 'Nifty']]);
+        assert(typeFilter($tree, 2)  === [2, 1, ['Nifty']]);
+        assert(typeFilter($tree, 3)  === [3, 3, ['Gold']]);
+        assert(typeFilter($tree, 0)  === [0, 0, []]);
+        assert(typeFilter($tree, 99) === [0, 0, []]);
         // A parent_id pointing at a row that no longer exists groups nothing.
         $orphan = array_column(rollupTypes(
             [['type' => 'Nifty', 'n' => 1, 'amt' => 500]],

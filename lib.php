@@ -2090,6 +2090,22 @@ function rollupTypes(array $rows, array $types, array $allowed): array {
     return array_values($out);
 }
 
+// The `?ty=` filter both Invest views share, resolved against categoryTree() of this
+// household's types — so a crafted id resets to All rather than matching nothing. A parent
+// sweeps in its sub-types; a sub-type matches only itself. Names, not ids, because names are
+// what investments.type stores. Returns [ty, the top-level pill to light, names to match].
+function typeFilter(array $typeTree, int $ty): array {
+    $byId = array_column($typeTree, null, 'id');
+    if (!isset($byId[$ty])) return [0, 0, []];
+    $pid    = (int)($byId[$ty]['parent_id'] ?? 0);
+    $parent = ($pid && isset($byId[$pid])) ? $pid : $ty;
+    $names  = [(string)$byId[$ty]['name']];
+    if ($parent === $ty) {
+        foreach ($typeTree as $t) if ((int)($t['parent_id'] ?? 0) === $ty) $names[] = (string)$t['name'];
+    }
+    return [$ty, $parent, $names];
+}
+
 // Names are the join key between investment_types and investments, so two types sharing one
 // would make "which type is this?" unanswerable — the rollup, the archive filter and the
 // rename cascade all match on the string.

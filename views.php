@@ -3707,9 +3707,13 @@ function renderInvest(PDO $db, array $user, bool $showForm, string $filter = 'ac
         $allTypes,
         fn($t) => $filter === 'all' || (isset($archSet[$t['type']]) === ($filter === 'archived'))
     ));
-    $typeRows = $db->prepare("SELECT id, name, target, parent_id FROM investment_types WHERE household_id = ?");
-    $typeRows->execute([$hid]);
-    $typeByName = array_column($typeRows->fetchAll(), null, 'name');
+    // Archived types stay in the edit dialog (so existing entries remain editable) but drop
+    // out of the add form — you don't log new money into a scheme that has ended.
+    $typeStmt = $db->prepare("SELECT id, name, archived, target, parent_id FROM investment_types WHERE household_id = ? ORDER BY archived, id");
+    $typeStmt->execute([$hid]); $typeList = $typeStmt->fetchAll();
+    $activeTypes = array_values(array_filter($typeList, fn($t) => !(int)$t['archived']));
+    $typeByName  = array_column($typeList, null, 'name');
+    $typeTree    = categoryTree($typeList);
     // Every name this filter permits, whether or not it has entries — see rollupTypes().
     $allowed = allowedTypeNames($typeByName, $archSet, $filter);
     $byType  = rollupTypes($byType, $typeByName, $allowed);
@@ -3725,14 +3729,28 @@ function renderInvest(PDO $db, array $user, bool $showForm, string $filter = 'ac
     $mtd->execute([$hid, $mStart, $mEnd, ...$whoBind]);
     $thisMonth = array_column(rollupTypes($mtd->fetchAll(), $typeByName, $allowed), 'amt', 'name');
 
+    // Type filter for the entry list, as on the monthly view: it narrows the list only, while
+    // the card and the bars above it keep summarising everything the other filters allow.
+    [$ty, $tyParent, $tyNames] = typeFilter($typeTree, (int)($_GET['ty'] ?? 0));
+    $tySql = $tyNames ? ' AND type IN (' . implode(',', array_fill(0, count($tyNames), '?')) . ')' : '';
+    $tyQ   = $ty > 0 ? '&amp;ty=' . $ty : '';
+
     // Paginated list, scoped to the filter.
     $pageSize  = 200;
     $rowOffset = min(100000, max(0, (int)($_GET['o'] ?? 0)));
     [$clause, $clauseParams] = investmentFilterSql($filter, $archived);
     $rows = $db->prepare(
-        "SELECT * FROM investments WHERE household_id = ?$clause$whoSql ORDER BY date DESC, id DESC LIMIT $pageSize OFFSET $rowOffset"
+        "SELECT * FROM investments WHERE household_id = ?$clause$whoSql$tySql ORDER BY date DESC, id DESC LIMIT $pageSize OFFSET $rowOffset"
     );
-    $rows->execute(array_merge([$hid], $clauseParams, $whoBind)); $invs = $rows->fetchAll();
+    $rows->execute(array_merge([$hid], $clauseParams, $whoBind, $tyNames)); $invs = $rows->fetchAll();
+
+    // Pagination counts what the list shows, which a type filter makes narrower.
+    $listCount = $entryCount;
+    if ($tyNames) {
+        $cnt = $db->prepare("SELECT COUNT(*) FROM investments WHERE household_id = ?$clause$whoSql$tySql");
+        $cnt->execute(array_merge([$hid], $clauseParams, $whoBind, $tyNames));
+        $listCount = (int)$cnt->fetchColumn();
+    }
 
     // Month-wise sums for this year's strip chart in the top card, same filters as the list.
     $stripYear = (int)date('Y');
@@ -3745,16 +3763,10 @@ function renderInvest(PDO $db, array $user, bool $showForm, string $filter = 'ac
     $stripMonths = array_column($mStmt->fetchAll(), 'amt', 'm');
     $stripMax    = $stripMonths ? max(array_map('floatval', $stripMonths)) : 0.0;
 
-    // Archived types stay in the edit dialog (so existing entries remain editable) but drop
-    // out of the add form — you don't log new money into a scheme that has ended.
-    $typeStmt = $db->prepare("SELECT name, archived FROM investment_types WHERE household_id = ? ORDER BY archived, id");
-    $typeStmt->execute([$hid]); $typeList = $typeStmt->fetchAll();
-    $activeTypes = array_values(array_filter($typeList, fn($t) => !(int)$t['archived']));
-
-    // Every link on the page keeps the person filter alongside the archived/active one.
+    // Every link on the page keeps the person and type filters alongside the archived/active one.
     $whoQ = $who > 0 ? '&amp;who=' . $who : '';
-    $qs = fn(string $f) => '/invest?f=' . $f . ($who > 0 ? '&amp;who=' . $who : '');
-    $back = '/invest?f=' . $filter . ($who > 0 ? '&who=' . $who : '');
+    $qs = fn(string $f) => '/invest?f=' . $f . $whoQ . $tyQ;
+    $back = '/invest?f=' . $filter . ($who > 0 ? '&who=' . $who : '') . ($ty > 0 ? '&ty=' . $ty : '');
 
     ob_start();
     ?>
@@ -3770,7 +3782,7 @@ function renderInvest(PDO $db, array $user, bool $showForm, string $filter = 'ac
              outside the has-entries guard: an empty ledger can still be switched. */ ?>
     <div class="pill-row th-mode" role="group" aria-label="Choose a view">
       <a class="pill-btn on" href="<?= $qs($filter) ?>"><?= icon('trending-up', 13) ?> All time</a>
-      <a class="pill-btn" href="/invest?v=m&amp;f=<?= h($filter) ?><?= $whoQ ?>"><?= icon('calendar', 13) ?> Monthly</a>
+      <a class="pill-btn" href="/invest?v=m&amp;f=<?= h($filter) ?><?= $whoQ ?><?= $tyQ ?>"><?= icon('calendar', 13) ?> Monthly</a>
     </div>
 
     <!-- Then active/archived, above the card rather than below it: it scopes the card's own
@@ -3880,6 +3892,7 @@ function renderInvest(PDO $db, array $user, bool $showForm, string $filter = 'ac
     <?php elseif ($entryCount === 0): ?>
       <div class="empty">No <?= h($filter) ?> investments.</div>
     <?php else: ?>
+      <?= typePills($typeTree, $ty, $tyParent) ?>
       <?php
       $byMonth = [];
       foreach ($invs as $i) { $byMonth[substr($i['date'], 0, 7)][] = $i; }
@@ -3919,7 +3932,7 @@ function renderInvest(PDO $db, array $user, bool $showForm, string $filter = 'ac
                       onclick='askConfirm(<?= h(json_encode([
                           "action" => "/investments/delete",
                           "id"     => (int)$i['id'],
-                          "back"   => "/invest?f=$filter" . ($who > 0 ? "&who=$who" : ""),
+                          "back"   => $back,
                           "title"  => "Delete investment?",
                           "body"   => fmt((float)$i['amount']) . ' — ' . $i['type'] . ' · ' . $i['name'],
                           "ok"     => "Delete",
@@ -3933,25 +3946,30 @@ function renderInvest(PDO $db, array $user, bool $showForm, string $filter = 'ac
       </div>
       <?php endforeach; ?>
 
+      <?php if ($tyNames && !$invs): ?>
+        <div class="empty">Nothing in this type.</div>
+      <?php endif; ?>
+
       <?php
       $shown = $rowOffset + count($invs);
-      $hasMore = $shown < $entryCount;
+      $hasMore = $shown < $listCount;
       $hasPrev = $rowOffset > 0;
       ?>
       <?php if ($hasMore || $hasPrev): ?>
         <div style="display:flex; gap:8px; justify-content:space-between; margin-top: var(--space-3);">
           <?php if ($hasPrev): $prev = max(0, $rowOffset - $pageSize); ?>
-            <a class="btn btn-secondary" href="/invest?f=<?= h($filter) ?><?= $whoQ ?>&amp;o=<?= $prev ?>">← Newer</a>
+            <a class="btn btn-secondary" href="/invest?f=<?= h($filter) ?><?= $whoQ ?><?= $tyQ ?>&amp;o=<?= $prev ?>">← Newer</a>
           <?php else: ?><span></span><?php endif; ?>
-          <div class="muted" style="align-self:center;">Showing <?= $rowOffset + 1 ?>–<?= $shown ?> of <?= $entryCount ?></div>
+          <div class="muted" style="align-self:center;">Showing <?= $rowOffset + 1 ?>–<?= $shown ?> of <?= $listCount ?></div>
           <?php if ($hasMore): ?>
-            <a class="btn btn-secondary" href="/invest?f=<?= h($filter) ?><?= $whoQ ?>&amp;o=<?= $rowOffset + $pageSize ?>">Older →</a>
+            <a class="btn btn-secondary" href="/invest?f=<?= h($filter) ?><?= $whoQ ?><?= $tyQ ?>&amp;o=<?= $rowOffset + $pageSize ?>">Older →</a>
           <?php else: ?><span></span><?php endif; ?>
         </div>
       <?php endif; ?>
 
     <?php endif; ?>
     <?= investDialogs($mems, $uid, $user, $activeTypes, $typeList, $back, $showForm) ?>
+    <?= typeFilterScript() ?>
     <?= stripNavScript() ?>
     <?php
     $content = ob_get_clean();
@@ -3993,22 +4011,9 @@ function renderInvestMonth(PDO $db, array $user, bool $showForm, string $filter,
     $activeTypes = array_values(array_filter($typeList, fn($t) => !(int)$t['archived']));
     $typeByName  = array_column($typeList, null, 'name');
     $typeTree    = categoryTree($typeList);
-    $typeById    = array_column($typeTree, null, 'id');
 
-    // Type filter for the entry list, the twin of the Expense tab's category pills. Validated
-    // against this household's types, so a crafted id resets to All rather than matching
-    // nothing. A parent sweeps in its sub-types; a sub-type matches only itself.
-    $ty = (int)($_GET['ty'] ?? 0);
-    if (!isset($typeById[$ty])) $ty = 0;
-    $tyParent = 0; $tyNames = [];
-    if ($ty > 0) {
-        $pid = (int)($typeById[$ty]['parent_id'] ?? 0);
-        $tyParent = ($pid && isset($typeById[$pid])) ? $pid : $ty;
-        $tyNames  = [(string)$typeById[$ty]['name']];
-        if ($tyParent === $ty) {
-            foreach ($typeTree as $t) if ((int)($t['parent_id'] ?? 0) === $ty) $tyNames[] = (string)$t['name'];
-        }
-    }
+    // Type filter for the entry list, the twin of the Expense tab's category pills.
+    [$ty, $tyParent, $tyNames] = typeFilter($typeTree, (int)($_GET['ty'] ?? 0));
     $tySql = $tyNames ? ' AND type IN (' . implode(',', array_fill(0, count($tyNames), '?')) . ')' : '';
     $tyQ   = $ty > 0 ? '&amp;ty=' . $ty : '';
     // Plain-& variant, for URLs that travel through JS or json_encode.
@@ -4087,7 +4092,7 @@ function renderInvestMonth(PDO $db, array $user, bool $showForm, string $filter,
     <?php /* The view toggle. All-time is the default and carries no `v` at all, so an old
              link, a bookmark and the tab bar all still land on it. */ ?>
     <div class="pill-row th-mode" role="group" aria-label="Choose a view">
-      <a class="pill-btn" href="/invest?f=<?= h($filter) ?><?= $whoQ ?>"><?= icon('trending-up', 13) ?> All time</a>
+      <a class="pill-btn" href="/invest?f=<?= h($filter) ?><?= $whoQ ?><?= $tyQ ?>"><?= icon('trending-up', 13) ?> All time</a>
       <a class="pill-btn on" href="<?= $mQ($offset) ?>"><?= icon('calendar', 13) ?> Monthly</a>
     </div>
 
@@ -4177,30 +4182,7 @@ function renderInvestMonth(PDO $db, array $user, bool $showForm, string $filter,
         <?php endforeach; ?>
       </div>
 
-      <?php // Type filter pills. Row one is every top-level type; row two appears once a
-            // parent with sub-types is picked, scoped to that parent. Both default to All.
-        $topTypes = array_values(array_filter($typeTree, fn($t) => empty($t['depth'])));
-        $subTypes = $tyParent
-            ? array_values(array_filter($typeTree, fn($t) => (int)($t['parent_id'] ?? 0) === $tyParent))
-            : [];
-      ?>
-      <div class="pill-row scroll" role="group" aria-label="Filter by type">
-        <button type="button" class="pill-btn<?= $ty === 0 ? ' on' : '' ?>" onclick="setTy(0)">All</button>
-        <?php foreach ($topTypes as $t): ?>
-          <button type="button" class="pill-btn<?= (int)$t['id'] === $tyParent ? ' on' : '' ?>"
-                  onclick="setTy(<?= (int)$t['id'] ?>)"><?= h($t['name']) ?></button>
-        <?php endforeach; ?>
-      </div>
-      <?php if ($subTypes): ?>
-        <div class="pill-row scroll" role="group" aria-label="Filter by sub-type">
-          <button type="button" class="pill-btn<?= $ty === $tyParent ? ' on' : '' ?>"
-                  onclick="setTy(<?= $tyParent ?>)">All <?= h($typeById[$tyParent]['name'] ?? '') ?></button>
-          <?php foreach ($subTypes as $k): ?>
-            <button type="button" class="pill-btn<?= $ty === (int)$k['id'] ? ' on' : '' ?>"
-                    onclick="setTy(<?= (int)$k['id'] ?>)"><?= h($k['name']) ?></button>
-          <?php endforeach; ?>
-        </div>
-      <?php endif; ?>
+      <?= typePills($typeTree, $ty, $tyParent) ?>
 
       <?php
       $byDay = [];
@@ -4278,9 +4260,51 @@ function renderInvestMonth(PDO $db, array $user, bool $showForm, string $filter,
     <?php endif; ?>
 
     <?= investDialogs($mems, $uid, $user, $activeTypes, $typeList, $back, $showForm) ?>
+    <?= typeFilterScript() ?>
+    <?= stripNavScript() ?>
+    <?= swipeNavScript("/invest?m=" . ($offset + 1) . $filterQ, $offset > 0 ? "/invest?m=" . ($offset - 1) . $filterQ : null) ?>
+    <?php
+    $content = ob_get_clean();
+    layout($db, $user, 'invest', $content, $back);
+}
+
+// ─── Type filter, shared by both Invest views ───────────────────────
+// Row one is every top-level type; row two appears once a parent with sub-types is picked,
+// scoped to that parent. Both default to All. $ty and $tyParent come from typeFilter().
+function typePills(array $typeTree, int $ty, int $tyParent): string {
+    $subTypes = $tyParent
+        ? array_filter($typeTree, fn($t) => (int)($t['parent_id'] ?? 0) === $tyParent)
+        : [];
+    $parentName = array_column($typeTree, 'name', 'id')[$tyParent] ?? '';
+    ob_start();
+    ?>
+      <div class="pill-row scroll" role="group" aria-label="Filter by type">
+        <button type="button" class="pill-btn<?= $ty === 0 ? ' on' : '' ?>" onclick="setTy(0)">All</button>
+        <?php foreach ($typeTree as $t): if (!empty($t['depth'])) continue; ?>
+          <button type="button" class="pill-btn<?= (int)$t['id'] === $tyParent ? ' on' : '' ?>"
+                  onclick="setTy(<?= (int)$t['id'] ?>)"><?= h($t['name']) ?></button>
+        <?php endforeach; ?>
+      </div>
+      <?php if ($subTypes): ?>
+        <div class="pill-row scroll" role="group" aria-label="Filter by sub-type">
+          <button type="button" class="pill-btn<?= $ty === $tyParent ? ' on' : '' ?>"
+                  onclick="setTy(<?= $tyParent ?>)">All <?= h($parentName) ?></button>
+          <?php foreach ($subTypes as $k): ?>
+            <button type="button" class="pill-btn<?= $ty === (int)$k['id'] ? ' on' : '' ?>"
+                    onclick="setTy(<?= (int)$k['id'] ?>)"><?= h($k['name']) ?></button>
+          <?php endforeach; ?>
+        </div>
+      <?php endif; ?>
+    <?php
+    return (string)ob_get_clean();
+}
+
+// The twin of setCat() on the Expense tab, down to remembering where you were: the pills
+// sit mid-page, so the reload puts scrollY back and centres the pill you picked. Emit it at
+// the end of the page — the scroll restore needs the content below the pills to exist.
+function typeFilterScript(): string {
+    return <<<'JS'
     <script>
-    // The twin of setCat() on the Expense tab, down to remembering where you were: the pills
-    // sit mid-page, so the reload puts scrollY back and centres the pill you picked.
     function setTy(v) {
       var u = new URL(location.href);
       if (v) u.searchParams.set('ty', v); else u.searchParams.delete('ty');
@@ -4299,11 +4323,7 @@ function renderInvestMonth(PDO $db, array $user, bool $showForm, string $filter,
       });
     })();
     </script>
-    <?= stripNavScript() ?>
-    <?= swipeNavScript("/invest?m=" . ($offset + 1) . $filterQ, $offset > 0 ? "/invest?m=" . ($offset - 1) . $filterQ : null) ?>
-    <?php
-    $content = ob_get_clean();
-    layout($db, $user, 'invest', $content, $back);
+    JS;
 }
 
 // ─── Investment dialogs, shared by both Invest views ────────────────
