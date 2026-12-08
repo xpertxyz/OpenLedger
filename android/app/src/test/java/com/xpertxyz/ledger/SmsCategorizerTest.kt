@@ -77,6 +77,25 @@ class SmsCategorizerTest {
         assertNull(pick("q1234567@ybl", cats = listOf("Rent")))   // no catch-all → the page leaves it unpicked
     }
 
+    /**
+     * The review page hands over the household's active investment types after its categories
+     * (renderSmsReview in views.php), and relies on two things here: a broker or clearing-house
+     * debit — a mutual fund bought once — finds an investment type, and the catch-all still
+     * finds the expense "Other", not an investment type of the same name, which the page
+     * renames on the way in for exactly that reason.
+     */
+    @Test fun investmentTypesAfterTheCategories() {
+        val withTypes = defaults + listOf("SIP", "Stocks", "FD-RD", "Gold", "PPF-EPF", "Other (inv)")
+        assertEquals("SIP", pick("GROWW", cats = withTypes))
+        assertEquals("SIP", pick("INDIAN CLEARING CORPORATION", cats = withTypes))
+        assertEquals("SIP", pick("BSE LIMITED", cats = withTypes))
+        assertEquals("Other", pick("q1234567@ybl", cats = withTypes))       // the fallback stays an expense
+        assertEquals("Dining Out", pick("ZOMATO", cats = withTypes))        // and nothing else moves
+        // Filed as the investment once, remembered as the investment.
+        assertEquals("Other (inv)",
+            pick("q1234567@ybl", cats = withTypes, learned = mapOf("q1234567@ybl" to "Other (inv)")))
+    }
+
     @Test fun keysAgreeAcrossSpellings() {
         assertEquals(SmsCategorizer.key("SWIGGY"), SmsCategorizer.key("swiggy "))
         assertEquals("swiggy ltd", SmsCategorizer.key("Swiggy Ltd."))

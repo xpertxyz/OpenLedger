@@ -940,14 +940,15 @@ if (PHP_SAPI === 'cli') {
             : $line('FAIL', 'the drawer\'s two "what can read this ledger" panels are no longer separately gated');
 
         // ── Expenses from bank SMS ───────────────────────────────────────
-        // The rows the phone reads out of the inbox are filed through the same function as
-        // the form and the watch. A handler with its own INSERT would be a third set of rules
-        // for what an expense is, which the two existing ones exist to prevent.
+        // The rows the phone reads out of the inbox are filed through the same functions as
+        // the forms and the watch. A handler with its own INSERT would be another set of rules
+        // for what an expense or an investment is, which the shared writers exist to prevent.
         $smsAt  = strpos($src, "case '/sms/add':");
         $smsBlk = $smsAt === false ? '' : substr($src, $smsAt, (strpos($src, "case '/expenses':", $smsAt) ?: $smsAt) - $smsAt);
-        ($smsBlk !== '' && str_contains($smsBlk, 'createExpense(') && !str_contains($smsBlk, 'INSERT INTO'))
-            ? $line('OK',   '/sms/add files every row through createExpense(), same as the form and the watch')
-            : $line('FAIL', '/sms/add is missing or inserts into expenses on its own');
+        ($smsBlk !== '' && str_contains($smsBlk, 'createExpense(') && str_contains($smsBlk, 'createInvestment(')
+            && !str_contains($smsBlk, 'INSERT INTO'))
+            ? $line('OK',   '/sms/add files every row through createExpense() / createInvestment(), same as the forms')
+            : $line('FAIL', '/sms/add is missing, or writes expenses or investments on its own');
 
         // Like the ledger switch, the SMS panel has to ship in BOTH builds — online, the drawer
         // is the website's — and so must be gated on the bridge, never on a FEATURE_ flag.
@@ -2289,38 +2290,48 @@ if ($method === 'POST') {
                 redirect($_POST['back'] ?? '/');
 
             case '/sms/add':
-                // Rows the phone read out of bank SMS and the household ticked on /sms. Each
-                // goes through createExpense() like the form and the watch, so the daily cap,
-                // the amount rules and the member attribution cannot drift. One bad row — a
-                // category deleted meanwhile, a note too long — fails alone; the rest land, and
-                // the page is told which did not so it keeps offering them.
+                // Rows the phone read out of bank SMS and the household ticked on /sms. A row
+                // naming an investment `type` is an investment — a mutual fund bought once
+                // debits the account like any spend — and every other row is an expense. Each
+                // goes through createExpense() / createInvestment() like the forms and the watch,
+                // so the caps, the amount rules and the member attribution cannot drift. One bad
+                // row — a category deleted meanwhile, a note too long — fails alone; the rest
+                // land, and the page is told which did not so it keeps offering them.
                 $rows = json_decode((string)($_POST['items'] ?? ''), true);
                 if (!is_array($rows) || $rows === [] || count($rows) > $L['expenses_per_day_max']) {
                     throw new UserErr('Nothing to add.');
                 }
-                $added = 0; $failed = [];
+                $nExp = 0; $nInv = 0; $failed = [];
                 // One transaction for the lot: on SQLite every INSERT outside one is its own
                 // fsync, and a week of SMS is fifty of them.
                 $db->beginTransaction();
                 foreach ($rows as $i => $r) {
                     if (!is_array($r)) continue;
+                    $base = ['amount' => (string)($r['amount'] ?? ''), 'date' => (string)($r['date'] ?? today())];
                     try {
-                        createExpense($db, $config, $hid, $uid, $role, [
-                            'amount'      => (string)($r['amount'] ?? ''),
-                            'category_id' => (int)($r['category_id'] ?? 0),
-                            'note'        => (string)($r['note'] ?? ''),
-                            'date'        => (string)($r['date'] ?? today()),
-                        ]);
-                        $added++;
+                        if (trim((string)($r['type'] ?? '')) !== '') {
+                            createInvestment($db, $config, $hid, $uid, $role,
+                                $base + ['name' => (string)($r['note'] ?? ''), 'type' => (string)$r['type']]);
+                            $nInv++;
+                        } else {
+                            createExpense($db, $config, $hid, $uid, $role,
+                                $base + ['category_id' => (int)($r['category_id'] ?? 0), 'note' => (string)($r['note'] ?? '')]);
+                            $nExp++;
+                        }
                     } catch (UserErr $e) {
                         $failed[] = ['id' => (string)($r['id'] ?? $i), 'error' => $e->getMessage()];
                     }
                 }
                 $db->commit();
-                if ($added > 0) flash('success', "Added $added " . ($added === 1 ? 'expense' : 'expenses') . ' from SMS');
+                $said = array_filter([
+                    $nExp ? "$nExp " . ($nExp === 1 ? 'expense' : 'expenses') : '',
+                    $nInv ? "$nInv " . ($nInv === 1 ? 'investment' : 'investments') : '',
+                ]);
+                if ($said) flash('success', 'Added ' . implode(' and ', $said) . ' from SMS');
                 header('Content-Type: application/json; charset=utf-8');
                 header('Cache-Control: no-store');
-                echo json_encode(['added' => $added, 'failed' => $failed], JSON_UNESCAPED_UNICODE);
+                echo json_encode(['added' => $nExp + $nInv, 'expenses' => $nExp, 'investments' => $nInv,
+                                  'failed' => $failed], JSON_UNESCAPED_UNICODE);
                 exit;
 
             case '/expenses':
@@ -2356,22 +2367,7 @@ if ($method === 'POST') {
                 redirect($_POST['back'] ?? '/history');
 
             case '/investments':
-                $name = requireStr((string)($_POST['name'] ?? ''), $L['name_len_max'], 'Name');
-                $amt  = parseAmount((string)($_POST['amount'] ?? ''), $config);
-                $type = validInvestmentType($db, $hid, (string)($_POST['type'] ?? ''));
-                $date = requireDate((string)($_POST['date'] ?? today()), 'Date');
-                $memId = attributableMember($db, $hid, $uid, $role, (int)($_POST['member_id'] ?? 0));
-                assertUnderLimit(
-                    $db,
-                    "SELECT COUNT(*) FROM investments WHERE household_id = ?",
-                    [$hid],
-                    $L['investments_total_max'],
-                    'Investments'
-                );
-                $db->prepare(
-                    "INSERT INTO investments (household_id, name, amount, type, member_id, date, created_by)
-                     VALUES (?, ?, ?, ?, ?, ?, ?)"
-                )->execute([$hid, $name, $amt, $type, $memId, $date, $uid]);
+                createInvestment($db, $config, $hid, $uid, $role, $_POST);
                 flash('success', 'Investment saved');
                 redirect('/invest');
 

@@ -1553,6 +1553,28 @@ function createExpense(PDO $db, array $cfg, int $hid, int $uid, string $role, ar
     )->execute([$hid, $amt, $catId, $memId, $note, $date, $uid]);
 }
 
+// The investment twin, for the same reason: the Invest form and the bank-SMS review both write
+// one, and the total cap and the attribution rule should not have two copies to disagree.
+function createInvestment(PDO $db, array $cfg, int $hid, int $uid, string $role, array $in): void {
+    $L     = $cfg['limits'];
+    $name  = requireStr((string)($in['name'] ?? ''), $L['name_len_max'], 'Name');
+    $amt   = parseAmount((string)($in['amount'] ?? ''), $cfg);
+    $type  = validInvestmentType($db, $hid, (string)($in['type'] ?? ''));
+    $date  = requireDate((string)($in['date'] ?? today()), 'Date');
+    $memId = attributableMember($db, $hid, $uid, $role, (int)($in['member_id'] ?? 0));
+    assertUnderLimit(
+        $db,
+        "SELECT COUNT(*) FROM investments WHERE household_id = ?",
+        [$hid],
+        $L['investments_total_max'],
+        'Investments'
+    );
+    $db->prepare(
+        "INSERT INTO investments (household_id, name, amount, type, member_id, date, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?)"
+    )->execute([$hid, $name, $amt, $type, $memId, $date, $uid]);
+}
+
 /**
  * The parts of a ledger a device caches rather than fetches: its name, its currency symbol,
  * and the categories to choose from. Sent with every reply, not just at pairing — a category

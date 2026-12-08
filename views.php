@@ -671,6 +671,8 @@ $boot
   .sel-opt:hover { background: color-mix(in srgb, var(--color-text) 8%, transparent); }
   .sel-opt.on { background:var(--color-accent); color:var(--color-bg); }
   .sel-opt:disabled { opacity:.45; cursor:not-allowed; background:transparent; }
+  .sel-grp { flex:none; padding:10px 13px 2px; font-size:11px; font-weight:600; letter-spacing:.04em;
+    text-transform:uppercase; color:var(--color-neutral-700); }
   .field-row { display:flex; gap:8px; }
   .field-row > * { flex:1; min-width:0; }
 
@@ -986,7 +988,16 @@ function openSelect(sel) {
   selPop = document.createElement('div');
   selPop.className = 'sel-pop';
   selPop.setAttribute('role', 'listbox');
+  var grp = null;
   Array.prototype.forEach.call(sel.options, function (o, i) {
+    // An <optgroup> gets its label as a heading above its first option, as the OS list does.
+    if (o.parentNode !== grp && o.parentNode.tagName === 'OPTGROUP') {
+      var hd = document.createElement('div');
+      hd.className = 'sel-grp';
+      hd.textContent = o.parentNode.label;
+      selPop.appendChild(hd);
+    }
+    grp = o.parentNode;
     var b = document.createElement('button');
     b.type = 'button';
     b.className = 'sel-opt' + (i === sel.selectedIndex ? ' on' : '');
@@ -6626,9 +6637,28 @@ function renderSmsReview(PDO $db, array $user): void {
     $cats = $db->prepare("SELECT id, name, parent_id FROM categories WHERE household_id = ? ORDER BY is_custom, id");
     $cats->execute([$hid]);
     // Parents first, each followed by its children, the order the History filter uses.
+    // `key` is the name the bridge's categorizer sees and learns; for a category it is the name.
     $opts = array_map(fn(array $c) => [
         'id' => (int)$c['id'], 'name' => (string)$c['name'], 'depth' => (int)($c['depth'] ?? 0),
+        'key' => (string)$c['name'],
     ], categoryTree($cats->fetchAll()));
+    // Investment types join the list for the debit that bought something — a mutual fund paid
+    // for once leaves the account exactly like a spend. Active types only, as on the Invest form.
+    // Ids are negated so one integer carries both kinds through the bridge, which knows nothing
+    // of investments: it suggests from whatever names it is handed, and its investment bucket
+    // (Groww, BSE, ICCL, "mutual fund" …) already maps onto names like "SIP" and "Stocks". They
+    // go after the categories, so its "Other" fallback still lands on the expense one; and a
+    // type named like a category goes under a longer key, or the bridge's name→id map would
+    // file that expense as the investment. The suffix is "(inv)", never "(investment)": the
+    // bridge's investment synonyms start with "invest", so that word would make the renamed
+    // "Other" its first pick for every broker debit (SmsCategorizerTest pins this down).
+    $taken = array_flip(array_map('mb_strtolower', array_column($opts, 'name')));
+    $inv   = $db->prepare("SELECT id, name, parent_id FROM investment_types WHERE household_id = ? AND archived = 0 ORDER BY id");
+    $inv->execute([$hid]);
+    $invOpts = array_map(fn(array $t) => [
+        'id' => -(int)$t['id'], 'name' => (string)$t['name'], 'depth' => (int)($t['depth'] ?? 0),
+        'key' => isset($taken[mb_strtolower((string)$t['name'])]) ? $t['name'] . ' (inv)' : (string)$t['name'],
+    ], categoryTree($inv->fetchAll()));
     $currency = (string)($_SESSION['currency'] ?? '₹');
     $locale   = (($_SESSION['numfmt'] ?? 'indian') === 'world') ? 'en-US' : 'en-IN';
 
@@ -6644,6 +6674,7 @@ function renderSmsReview(PDO $db, array $user): void {
       .sms-top { display:flex; align-items:center; gap:10px; cursor:pointer; }
       .sms-top input { width:20px; height:20px; margin:0; accent-color:var(--color-accent); flex:none; }
       .sms-meta { font-size:11.5px; color:var(--color-neutral-800); }
+      .sms-edit { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
       .sms-text { font-size:11.5px; color:var(--color-neutral-700); line-height:1.35; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
       .sms-flag { display:inline-block; font-size:10.5px; font-weight:500; padding:1px 7px; border-radius:999px; background:var(--color-accent-100); color:var(--color-accent-700); margin-left:6px; vertical-align:1px; }
       /* Above the tab bar, which is fixed at the bottom; sized and centred exactly like it. */
@@ -6666,7 +6697,11 @@ function renderSmsReview(PDO $db, array $user): void {
     </div>
     <script>
     (function () {
-      var CATS = <?= json_encode($opts, JSON_UNESCAPED_UNICODE) ?>;
+      var CATS = <?= json_encode($opts, JSON_UNESCAPED_UNICODE) ?>;     // expense categories, id > 0
+      var INV  = <?= json_encode($invOpts, JSON_UNESCAPED_UNICODE) ?>;  // investment types, id < 0
+      var ALL = CATS.concat(INV), BY_ID = {};
+      ALL.forEach(function (c) { BY_ID[c.id] = c; });
+      var NOTE_PH = 'Note (optional)', NAME_PH = 'Name, e.g. the fund';
       var CUR = <?= json_encode($currency, JSON_UNESCAPED_UNICODE) ?>;
       var LOCALE = <?= json_encode($locale) ?>;
       var list = document.getElementById('sms-list'), empty = document.getElementById('sms-empty'),
@@ -6694,7 +6729,7 @@ function renderSmsReview(PDO $db, array $user): void {
         return;
       }
       var rows;
-      try { rows = JSON.parse(HLSms.pending(JSON.stringify(CATS.map(function (c) { return { id: c.id, name: c.name }; })))); }
+      try { rows = JSON.parse(HLSms.pending(JSON.stringify(ALL.map(function (c) { return { id: c.id, name: c.key }; })))); }
       catch (e) { rows = []; }
       if (!rows.length) {
         intro.textContent = 'Nothing waiting.';
@@ -6705,32 +6740,45 @@ function renderSmsReview(PDO $db, array $user): void {
         return;
       }
 
-      intro.textContent = rows.length + (rows.length === 1 ? ' debit' : ' debits') + ' found. Untick what you do not want, fix a category where the guess is wrong, then Add. The messages themselves stay on this phone.';
+      intro.textContent = rows.length + (rows.length === 1 ? ' debit' : ' debits') + ' found. Untick what you do not want, and fix the text or the category where the guess is wrong — a debit that bought an investment, like a mutual fund paid for once, goes under Investments in the same list. Then Add. The messages themselves stay on this phone.';
+      function opts(arr, cur) {
+        return arr.map(function (c) {
+          return '<option value="' + c.id + '"' + (c.id === cur ? ' selected' : '') + '>'
+            + (c.depth ? '↳ ' : '') + esc(c.name) + '</option>';
+        }).join('');
+      }
+      // What the text box starts as: the merchant the SMS named, else the bank and the channel.
+      function label(r) { return r.merchant || (r.bank + ' ' + (KIND[r.kind] || r.kind)); }
       var h = '', lastDay = '';
       rows.forEach(function (r, i) {
         if (r.date !== lastDay) { h += '<div class="sms-day">' + esc(dayLabel(r.date)) + '</div>'; lastDay = r.date; }
         // Pre-ticked, except a card bill paid from the account — the card's own spends are
         // already in the list, so adding the bill as well counts the month twice — and a row
         // the guess could not place at all, which cannot be added until it is placed.
-        var on = !r.cardBill && r.category_id > 0;
-        var title = r.merchant || (r.bank + (r.kind === 'atm' ? ' ATM' : r.kind === 'card' ? ' card' : r.kind === 'upi' ? ' UPI' : ''));
-        var meta = r.bank + (r.account ? ' ··' + r.account : '') + ' · ' + (KIND[r.kind] || r.kind);
+        var on = !r.cardBill && !!BY_ID[r.category_id];
+        var inv = r.category_id < 0;
+        var src = r.bank + (r.account ? ' ··' + r.account : '') + ' · ' + (KIND[r.kind] || r.kind);
         h += '<div class="card sms-row" data-i="' + i + '">'
           +    '<label class="sms-top">'
           +      '<input type="checkbox"' + (on ? ' checked' : '') + '>'
           +      '<div class="row-main">'
-          +        '<div class="title">' + esc(title) + (r.cardBill ? '<span class="sms-flag">card bill</span>' : '') + '</div>'
-          +        '<div class="sms-meta">' + esc(meta) + '</div>'
+          +        '<div class="sms-meta">' + esc(src) + (r.cardBill ? '<span class="sms-flag">card bill</span>' : '')
+          // The closed picker shows only "SIP", so the row itself says which table it goes to.
+          +          '<span class="sms-flag" data-inv' + (inv ? '' : ' style="display:none"') + '>investment</span></div>'
           +      '</div>'
           +      '<div class="row-amt">' + esc(money(r.amount)) + '</div>'
           +    '</label>'
-          +    '<select class="input" aria-label="Category">'
-          +      (r.category_id ? '' : '<option value="0" selected>Choose a category</option>')
-          +      CATS.map(function (c) {
-                   return '<option value="' + c.id + '"' + (c.id === r.category_id ? ' selected' : '') + '>'
-                     + (c.depth ? '↳ ' : '') + esc(c.name) + '</option>';
-                 }).join('')
-          +    '</select>'
+          // The expense's note, or the investment's name. Starts as what the SMS said; edit freely.
+          +    '<div class="sms-edit">'
+          +      '<input class="input" type="text" aria-label="Note or name"'
+          +        ' maxlength="' + (inv ? 80 : 200) + '" placeholder="' + (inv ? NAME_PH : NOTE_PH) + '"'
+          +        ' value="' + esc(label(r).slice(0, inv ? 80 : 200)) + '">'
+          +      '<select class="input" aria-label="Category or investment type">'
+          +        (BY_ID[r.category_id] ? '' : '<option value="0" selected>Choose a category</option>')
+          +        opts(CATS, r.category_id)
+          +        (INV.length ? '<optgroup label="Investments">' + opts(INV, r.category_id) + '</optgroup>' : '')
+          +      '</select>'
+          +    '</div>'
           +    '<div class="sms-text">' + esc(r.text) + '</div>'
           +  '</div>';
       });
@@ -6738,24 +6786,44 @@ function renderSmsReview(PDO $db, array $user): void {
       bar.hidden = false;
       list.querySelectorAll('select').forEach(function (sel) { if (window.hlSelect) hlSelect(sel); });
 
+      // A row counts once it is ticked and placed — and, filed as an investment, named: an
+      // investment needs a name the way an expense's note does not.
       function picked() {
         var out = [];
         list.querySelectorAll('.sms-row').forEach(function (el) {
-          var r = rows[+el.dataset.i], cb = el.querySelector('input'), sel = el.querySelector('select');
-          var cat = +sel.value;
+          var r = rows[+el.dataset.i], cb = el.querySelector('input[type=checkbox]');
+          var v = +el.querySelector('select').value, c = BY_ID[v];
+          var text = el.querySelector('.sms-edit input').value.trim();
           el.classList.toggle('off', !cb.checked);
-          if (cb.checked && cat > 0) out.push({ id: r.id, amount: r.amount, date: r.date, category_id: cat,
-            note: (r.merchant || title(r)).slice(0, 200), merchant: r.merchant, category: sel.options[sel.selectedIndex].text.replace(/^↳ /, '') });
+          if (cb.checked && c && (v > 0 || text !== '')) out.push({
+            id: r.id, amount: r.amount, date: r.date, note: text,
+            category_id: v > 0 ? v : 0, type: v < 0 ? c.name : '',
+            // What the bridge learns for next time: this merchant goes here.
+            merchant: r.merchant, category: c.key,
+          });
         });
         return out;
       }
-      function title(r) { return r.bank + ' ' + (KIND[r.kind] || r.kind); }
       function count() {
-        var n = picked().length;
+        var p = picked(), n = p.length, ni = p.filter(function (x) { return x.type; }).length;
         addBtn.disabled = n === 0;
-        addBtn.textContent = n ? 'Add ' + n + (n === 1 ? ' expense' : ' expenses') : 'Add';
+        addBtn.textContent = !n ? 'Add'
+          : 'Add ' + n + ' ' + (ni === 0 ? (n === 1 ? 'expense' : 'expenses')
+                               : ni === n ? (n === 1 ? 'investment' : 'investments') : 'entries');
       }
-      list.addEventListener('change', count);
+      // Switching a row between expense and investment changes what its text is: a note of up
+      // to 200, or a name of up to 80 that cannot be blank.
+      list.addEventListener('change', function (e) {
+        if (e.target.tagName === 'SELECT') {
+          var row = e.target.closest('.sms-row'), t = row.querySelector('.sms-edit input'), inv = +e.target.value < 0;
+          row.querySelector('[data-inv]').style.display = inv ? '' : 'none';
+          t.maxLength = inv ? 80 : 200;
+          t.placeholder = inv ? NAME_PH : NOTE_PH;
+          if (t.value.length > t.maxLength) t.value = t.value.slice(0, t.maxLength);
+        }
+        count();
+      });
+      list.addEventListener('input', count);
       count();
 
       // Everything not ticked is skipped, in the same breath: an untick is a decision too, and
@@ -6772,7 +6840,7 @@ function renderSmsReview(PDO $db, array $user): void {
         var fd = new FormData();
         fd.append('_csrf', CSRF);
         fd.append('items', JSON.stringify(items.map(function (it) {
-          return { id: it.id, amount: it.amount, date: it.date, category_id: it.category_id, note: it.note };
+          return { id: it.id, amount: it.amount, date: it.date, category_id: it.category_id, type: it.type, note: it.note };
         })));
         fetch('/sms/add', { method: 'POST', body: fd })
           .then(function (r) { return r.ok ? r.json() : r.text().then(function (t) { throw new Error(t.slice(0, 140) || ('Could not save (' + r.status + ')')); }); })
@@ -6780,8 +6848,8 @@ function renderSmsReview(PDO $db, array $user): void {
             var bad = {}; (res.failed || []).forEach(function (f) { bad[f.id] = f.error; });
             finish(items.filter(function (it) { return !bad[it.id]; }));
             if (res.failed && res.failed.length) toast('Not added: ' + res.failed[0].error, 'error');
-            // The flash the server set says how many landed; History is where they landed.
-            setTimeout(function () { goReplace(res.added ? '/history' : '/sms'); }, res.failed && res.failed.length ? 1600 : 0);
+            // The flash the server set says how many landed; this goes where they landed.
+            setTimeout(function () { goReplace(res.expenses ? '/history' : res.investments ? '/invest' : '/sms'); }, res.failed && res.failed.length ? 1600 : 0);
           })
           .catch(function (e) {
             toast(e.message || 'Could not save. Check your connection.', 'error');

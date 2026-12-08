@@ -412,9 +412,11 @@ No cron, no WorkManager, no foreground service. This is the one place where Andr
 
 Every Indian bank, card and UPI provider sends a plain SMS for each debit. Switched on from the
 drawer's **Bank SMS** panel, the app reads those on every open, keeps the debits, and offers
-them on `/sms` as a ticked list — merchant, amount, day, and a category guessed from the
-household's own list — with one **Add** button. Ticked rows go to `POST /sms/add`, which files
-each one through `createExpense()`, the same function as the Add tab and the watch.
+them on `/sms` as a ticked list — amount, day, an editable line of text prefilled with the
+merchant the SMS names, and a category guessed from the household's own list — with one **Add**
+button. Ticked rows go to `POST /sms/add`, which files each one through `createExpense()`, the
+same function as the Add tab and the watch — or, for a row filed under an investment type,
+through `createInvestment()`, the Invest form's.
 
 It works on both ledgers without a second implementation: the page and the drawer panel are
 views.php, served by whichever ledger is on, and `window.HLSms` is injected into the WebView
@@ -428,7 +430,7 @@ either way. Online mode needs the website deployed with this views.php, nothing 
               ▼
          found any? ──► web.loadUrl(origin + "/sms")
                                 │  HLSms.pending(categories) → rows + SmsCategorizer's guess
-                                │  Add N ──► POST /sms/add ──► createExpense() × N
+                                │  Add N ──► POST /sms/add ──► createExpense() / createInvestment()
                                 └─ HLSms.done(added, skipped): learn merchant → category, drop rows
 ```
 
@@ -456,6 +458,16 @@ Things that are decided, and why:
   own spends are already in the list, so adding the bill as well counts the month twice — the
   README's rule that a bill is one ordinary expense still holds for households whose card sends
   no per-swipe alert; they tick it.
+- **A debit can be an investment.** A mutual fund bought once, a stock, a deposit: the money
+  leaves the account exactly like a spend. The picker lists the household's active investment
+  types under an *Investments* heading after the categories, and the text becomes the
+  investment's name (required, 80 characters) instead of the expense's note. The bridge was
+  not changed for this: the page hands it the types after the categories, with negative ids,
+  and `SmsCategorizer`'s existing investment bucket (Groww, Zerodha, BSE, ICCL, CAMS, "mutual
+  fund" …) finds them by the same synonyms it uses for categories. A type named like a
+  category ("Other") goes over as "Other (inv)" so the bridge's name→id map cannot confuse the
+  two — never "(investment)", which the investment synonyms would match first.
+  `SmsCategorizerTest.investmentTypesAfterTheCategories` holds that contract.
 - **Every bridge method but `status()` refuses a page that is not ours.** A JavascriptInterface
   is handed to every page the WebView loads, and online mode includes Google's sign-in. The
   guard reads a URL kept by `onPageStarted`, because `WebView.getUrl()` may not be called from
