@@ -30,11 +30,13 @@ class LedgerWearService : WearableListenerService() {
         val args: Array<String> = when (path) {
             PATH_SUMMARY -> arrayOf("--wear-summary")
             PATH_ADD -> {
-                // amount, category_id, note. Split on a unit separator rather than a comma or
-                // a pipe: a note is free text and will eventually contain both of those.
+                // amount, category_id, note, and — from the watch's offline queue — the day it
+                // was spent. Split on a unit separator rather than a comma or a pipe: a note is
+                // free text and will eventually contain both of those. An older watch sends
+                // three parts; the date then comes out empty and PHP files it today.
                 val parts = String(data, Charsets.UTF_8).split(SEP)
                 if (parts.size < 2) return null
-                arrayOf("--wear-add", parts[0], parts[1], parts.getOrElse(2) { "" })
+                arrayOf("--wear-add", parts[0], parts[1], parts.getOrElse(2) { "" }, parts.getOrElse(3) { "" })
             }
             // Null tells the Data Layer we do not handle this path, which is the truth and
             // leaves room for a later version to add one without this one lying about it.

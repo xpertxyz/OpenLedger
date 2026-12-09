@@ -69,9 +69,10 @@ class SpendTodayComplicationService : LedgerComplication() {
         val s = Store.summary(this)
         val currency = s?.optString("currency", "₹") ?: "₹"
         val indian = (s?.optString("numfmt", "indian") ?: "indian") == "indian"
-        // No cache yet — unpaired, or never opened with a connection. An em dash says "nothing
-        // to show" without pretending the household spent zero today.
-        val text = if (s == null) "—" else money(s.optDouble("today", 0.0), currency, indian)
+        // No cache yet — unpaired, or never opened with a connection — or a cache from another
+        // day, whose "today" is that day's total. An em dash says "nothing to show" without
+        // pretending the household spent zero, or yesterday's amount, today.
+        val text = if (s == null || !Store.fetchedToday(this)) "—" else money(s.optDouble("today", 0.0), currency, indian)
         return short(text, "Spent today")
     }
 
@@ -97,6 +98,8 @@ class InvestProgressComplicationService : LedgerComplication() {
     override suspend fun onComplicationRequest(request: ComplicationRequest): ComplicationData? {
         if (request.complicationType != ComplicationType.RANGED_VALUE) return null
         val s = Store.summary(this) ?: return ranged(0, "—")
+        // Last month's percentage is not this month's progress.
+        if (!Store.fetchedThisMonth(this)) return ranged(0, "—")
         // No target set means there is no progress to be at, not that they are at zero.
         if (s.optDouble("invest_target", 0.0) <= 0.0) return ranged(0, "—")
         return ranged(s.optInt("invest_pct", 0))

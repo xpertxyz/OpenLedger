@@ -68,6 +68,10 @@ class FormattingTest {
         // Zero is not an expense, and the server would reject it anyway — better to say so
         // on the watch than to make a round trip to be told.
         assertNull(parseSpokenAmount("0"))
+        assertNull(parseSpokenAmount("00"))
+        assertNull(parseSpokenAmount("0.00"))
+        assertNull(parseSpokenAmount("0.004"))                    // zero once cut to two places
+        assertEquals("0.5", parseSpokenAmount("0.5"))             // small is not zero
     }
 
     // ── The palette the server sends ─────────────────────────────────────

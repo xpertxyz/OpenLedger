@@ -25,11 +25,19 @@ object Api {
 
     sealed interface Result {
         data class Ok(val body: JSONObject) : Result
-        /** The server answered and said no. [message] is written for a human — show it verbatim. */
+        /**
+         * The ledger itself answered and said no — final, because asking again gets the same
+         * answer. [message] is written for a human; show it verbatim. The offline queue DROPS
+         * an entry on this, so only a refusal from api.php may become one: see [call].
+         */
         data class Rejected(val message: String) : Result
         /** The token is dead. Forget it and go back to the pairing screen. */
         data object Unpaired : Result
-        /** No route to the server. Nothing is wrong; the watch is out of range. */
+        /**
+         * Not now: no route, or something between here and the ledger failed. Nothing about
+         * the request was judged, so it is worth sending again — which is what keeps a queued
+         * expense queued.
+         */
         data object Offline : Result
         /**
          * Phone mode, and no paired phone is advertising the ledger app.
@@ -57,15 +65,20 @@ object Api {
         else call("/api/summary", "GET", Store.token(ctx), null)
 
     /**
+     * @param date the day it was spent, yyyy-MM-dd, for an expense coming out of the offline
+     *   queue — which may drain tomorrow. Null for a live add: the server files that today.
      * @param retry true only when this is a second attempt at an expense that may already have
      *   landed — see PendingSync. The server dedupes on it; a first attempt never sets it, so
      *   two coffees ten seconds apart still make two rows.
      */
-    suspend fun addExpense(ctx: Context, amount: String, categoryId: Int, note: String, retry: Boolean = false): Result {
+    suspend fun addExpense(
+        ctx: Context, amount: String, categoryId: Int, note: String,
+        date: String? = null, retry: Boolean = false,
+    ): Result {
         // The phone path needs no dedupe key. `retry` guards against a lost HTTP reply; a Data
         // Layer request either returns the phone's answer or throws, and a throw means the PHP
         // never ran.
-        if (Store.mode(ctx) == Store.PHONE) return PhoneBackend.addExpense(ctx, amount, categoryId, note)
+        if (Store.mode(ctx) == Store.PHONE) return PhoneBackend.addExpense(ctx, amount, categoryId, note, date)
         return call(
             "/api/expense", "POST", Store.token(ctx),
             JSONObject()
@@ -73,6 +86,7 @@ object Api {
                 .put("category_id", categoryId)
                 .put("note", note)
                 .put("retry", retry)
+                .apply { if (date != null) put("date", date) }
         )
     }
 
@@ -106,15 +120,20 @@ object Api {
                 val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
                     ?.bufferedReader()?.use { it.readText() }.orEmpty()
 
+                val refusal = runCatching { JSONObject(text).optString("error") }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
                 when {
                     code == 401 -> Result.Unpaired
                     code in 200..299 -> Result.Ok(JSONObject(text))
-                    // A captive portal, a 502 from the host, a maintenance page: anything that
-                    // is not our JSON is not a message worth showing, so it reads as offline.
-                    else -> Result.Rejected(
-                        runCatching { JSONObject(text).optString("error") }.getOrNull()
-                            ?.takeIf { it.isNotBlank() } ?: "The ledger could not be reached."
-                    )
+                    // A 4xx carrying api.php's own {"error"} is the ledger judging the request:
+                    // over the cap, a wrong pairing code. Final, and worth showing verbatim.
+                    code in 400..499 && code != 429 && refusal != null -> Result.Rejected(refusal)
+                    // Everything else is the road, not the ledger: a 5xx from the host or a
+                    // database that is down, a rate limit, a captive portal or maintenance page.
+                    // It used to come back as Rejected — and the offline queue drops a Rejected
+                    // entry, so one bad minute on the host deleted spends the watch had already
+                    // told the wearer were saved.
+                    else -> Result.Offline
                 }
             } catch (e: IOException) {
                 Result.Offline

@@ -55,8 +55,11 @@ fun parseSpokenAmount(raw: String?): String? {
         }
     }
     val s = sb.toString().trimEnd('.')
-    if (s.isEmpty() || s == "0") return null
+    if (s.isEmpty()) return null
     // Two decimal places is what the server's own regex allows.
     val parts = s.split('.')
-    return if (parts.size == 2) parts[0] + "." + parts[1].take(2) else s
+    val out = if (parts.size == 2) parts[0] + "." + parts[1].take(2) else s
+    // Zero in any spelling — "0", "00", "0.00", or "0.004" once cut to two places. It used to
+    // catch only "0", so the others went the whole way to the server to be refused.
+    return out.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 }
 }

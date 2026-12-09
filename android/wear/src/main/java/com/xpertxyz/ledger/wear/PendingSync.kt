@@ -26,48 +26,58 @@ class PendingSync(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             // Unpaired while things were queued. Nothing bound for the website can ever be
             // delivered now, and holding it would resurrect old spends against whatever
             // account is paired next. Entries for the phone are untouched.
-            Store.writePending(ctx, Store.pending(ctx).filter { Store.modeOf(it) != Store.ONLINE })
+            Store.editPending(ctx) { q -> q.filter { Store.modeOf(it) != Store.ONLINE } }
             return Result.success()
         }
 
         // Oldest first: the queue is a ledger of what happened, and it should land in the
         // order it happened.
         val here = Store.mode(ctx)
-        val left = mutableListOf<org.json.JSONObject>()
-        var offline = false
+        // Entries that are finished with — delivered, or refused for good. They are removed by
+        // key from the queue as it stands at the END, never by writing back this snapshot: the
+        // add screen may queue another expense while these are in flight.
+        val settled = HashSet<String>()
         for (item in Store.pending(ctx)) {
             // Bound for the other ledger. Held, not posted and not dropped: it will go out the
             // next time that ledger is the one selected. Posting it now would file a spend
             // into a household that never made it.
-            if (Store.modeOf(item) != here) { left += item; continue }
-            if (offline) { left += item; continue }   // no point trying the rest
+            if (Store.modeOf(item) != here) continue
             val r = Api.addExpense(
                 ctx,
                 item.optString("amount"),
                 item.optInt("category_id"),
                 item.optString("note"),
+                // The day it was spent, not the day the queue drained. Older entries have none
+                // and are filed today, which is all they ever got.
+                date = item.optString("date").ifEmpty { null },
                 // Always a retry by definition. This is what stops a spend whose reply was
                 // lost from being filed twice — see the dedupe in api.php.
                 retry = true,
             )
             when (r) {
-                is Api.Result.Ok -> Store.saveSummary(ctx, r.body)
-                // The ledger said no — a category deleted on the website, an amount over the
-                // cap. Retrying forever would never fix it, so the entry is dropped rather
-                // than left to block everything queued behind it.
-                is Api.Result.Rejected -> Unit
+                is Api.Result.Ok -> { Store.saveSummary(ctx, r.body); settled += Store.keyOf(item) }
+                // The ledger said no — an amount over the cap, a day already full. Retrying
+                // would never change the answer, so the entry is dropped rather than left to
+                // block everything queued behind it. Only api.php's own refusals land here; a
+                // host error is Offline (see Api.call) and keeps the entry.
+                is Api.Result.Rejected -> settled += Store.keyOf(item)
                 Api.Result.Unpaired -> {
                     Store.forget(ctx)
-                    Store.writePending(ctx, Store.pending(ctx).filter { Store.modeOf(it) != Store.ONLINE })
+                    Store.editPending(ctx) { q -> q.filter { Store.modeOf(it) != Store.ONLINE } }
+                    LedgerTileService.refresh(ctx); LedgerComplication.refresh(ctx)
                     return Result.success()
                 }
-                // Both mean "not now, keep it". The phone app may be installed later.
-                Api.Result.NoPhone, Api.Result.Offline -> { left += item; offline = true }
+                // Both mean "not now, keep it", and there is no point trying the rest. The
+                // phone app may be installed later.
+                Api.Result.NoPhone, Api.Result.Offline -> break
             }
         }
-        Store.writePending(ctx, left)
+        Store.editPending(ctx) { q -> q.filter { Store.keyOf(it) !in settled } }
         LedgerTileService.refresh(ctx); LedgerComplication.refresh(ctx)
-        return if (left.isEmpty()) Result.success() else Result.retry()
+        // Retry only for this ledger's entries. Ones parked for the other ledger go out when it
+        // is selected again (MainActivity schedules this on resume); backing off for them here
+        // would keep a job alive for hours with nothing it is allowed to send.
+        return if (Store.pendingHere(ctx).isEmpty()) Result.success() else Result.retry()
     }
 
     companion object {

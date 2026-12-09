@@ -151,6 +151,7 @@ class MainActivity : ComponentActivity() {
                             "⚙",
                             tint = LocalPalette.current.sage,
                             size = KeyAction,
+                            description = "Settings",
                             onClick = { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) },
                         )
                         Spacer(Modifier.width(KeyFlankGap))
@@ -219,6 +220,8 @@ class MainActivity : ComponentActivity() {
                     stale = false
                     message = ""
                     loadError = null
+                    // The sync worker may have drained the queue since onResume counted it.
+                    pendingCount = Store.pendingHere(this@MainActivity).size
                     LedgerTileService.refresh(this@MainActivity); LedgerComplication.refresh(this@MainActivity)
                 }
                 Api.Result.Unpaired -> {
@@ -307,7 +310,9 @@ class MainActivity : ComponentActivity() {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("Today", style = MaterialTheme.typography.labelSmall, color = LocalPalette.current.muted)
                         Text(
-                            money(s.optDouble("today", 0.0), currency, indian),
+                            // A cache from another day holds that day's total. Out of range the
+                            // morning after, "—" is the truth; yesterday's figure is not.
+                            if (Store.fetchedToday(this@MainActivity)) money(s.optDouble("today", 0.0), currency, indian) else "—",
                             fontSize = 34.sp,
                             color = LocalPalette.current.text,
                         )

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -103,7 +104,9 @@ fun CategoryRow(c: JSONObject, currency: String, indian: Boolean) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            Spacer(Modifier.height(0.dp))
+            // A gap, so a long name's ellipsis never runs into the amount. This was a zero-height
+            // spacer — in a Row, which adds no width at all.
+            Spacer(Modifier.width(6.dp))
             Text(money(amt, currency, indian), style = MaterialTheme.typography.bodySmall, color = LocalPalette.current.accentSoft)
         }
         if (budget > 0) {
@@ -131,6 +134,7 @@ fun RecentRow(e: JSONObject, currency: String, indian: Boolean) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
+        Spacer(Modifier.width(6.dp))
         Text(money(e.optDouble("amount", 0.0), currency, indian), style = MaterialTheme.typography.bodySmall, color = LocalPalette.current.text)
     }
 }

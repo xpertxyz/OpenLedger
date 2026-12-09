@@ -43,6 +43,7 @@ import androidx.wear.compose.material3.TimeText
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.LocalDate
 
 /**
  * Add an expense in two taps and a word.
@@ -95,7 +96,10 @@ class AddActivity : ComponentActivity() {
         // website disconnected it. Either way this screen has no ledger to file into and no
         // category list to offer, so hand over to the screen that can fix that rather than
         // showing an amount prompt that leads nowhere.
-        if (Store.token(this) == null) {
+        //
+        // ready(), not "has a token": Phone mode never has one — the Data Layer pairing is its
+        // credential — and checking the token bounced every add in that mode straight back out.
+        if (!Store.ready(this)) {
             startActivity(Intent(this, MainActivity::class.java))
             finish()
             return
@@ -156,7 +160,7 @@ class AddActivity : ComponentActivity() {
                 // circle. Before that they were underneath the pad, off the bottom of the
                 // screen entirely: a number pad with no way to accept the number.
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Key("🎤", tint = LocalPalette.current.sage, size = ACTION, onClick = ::askAmountByVoice)
+                    Key("🎤", tint = LocalPalette.current.sage, size = ACTION, description = "Say the amount", onClick = ::askAmountByVoice)
                     Spacer(Modifier.width(FLANK_GAP))
                     NumberPad(
                         reserve = 32,
@@ -182,7 +186,7 @@ class AddActivity : ComponentActivity() {
                     )
                     Spacer(Modifier.width(FLANK_GAP))
                     // The one filled key on the screen: it is the only one that leaves it.
-                    Key("→", tint = LocalPalette.current.surface, bg = LocalPalette.current.accent, size = ACTION, onClick = ::commitAmount)
+                    Key("→", tint = LocalPalette.current.surface, bg = LocalPalette.current.accent, size = ACTION, description = "Choose a category", onClick = ::commitAmount)
                 }
             }
         }
@@ -295,9 +299,12 @@ class AddActivity : ComponentActivity() {
                 }
                 is Api.Result.Rejected -> { error = r.message; busy = false }
                 Api.Result.Unpaired -> {
+                    // The website disconnected this watch. Every row here would now fail the
+                    // same way, so go to the one screen that can fix it — the pairing keypad —
+                    // rather than leave an error over a list that leads nowhere.
                     Store.forget(this@AddActivity)
-                    error = "This watch is no longer connected."
-                    busy = false
+                    startActivity(Intent(this@AddActivity, MainActivity::class.java))
+                    finish()
                 }
                 // Queued, not lost, for both: a phone that has no ledger app today may have
                 // one tomorrow, and the wearer at a till needs the number recorded either way.
@@ -306,7 +313,10 @@ class AddActivity : ComponentActivity() {
                     // to know the number is recorded, not that a request failed.
                     Store.queue(
                         this@AddActivity,
-                        JSONObject().put("amount", amt).put("category_id", categoryId).put("note", note),
+                        JSONObject().put("amount", amt).put("category_id", categoryId).put("note", note)
+                            // The day it was spent. The queue may drain tomorrow; this is what
+                            // keeps the coffee on the day it was bought.
+                            .put("date", LocalDate.now().toString()),
                     )
                     PendingSync.schedule(this@AddActivity)
                     finishWith(

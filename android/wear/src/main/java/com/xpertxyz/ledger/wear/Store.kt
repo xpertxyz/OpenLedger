@@ -4,6 +4,11 @@ import android.content.Context
 import androidx.core.content.edit
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+import java.util.UUID
 
 /**
  * Everything this app remembers, which is three things: the bearer token, the last summary it
@@ -72,13 +77,26 @@ object Store {
 
     /**
      * The last good summary, so the watch draws real numbers the instant it opens instead of a
-     * spinner. Out of date is not the same as wrong — [fetchedAt] is shown alongside whenever
-     * it is more than a few minutes old.
+     * spinner. Out of date is not the same as wrong — but a `today` from another day is wrong,
+     * which is what [fetchedToday] is for.
      */
     fun summary(ctx: Context): JSONObject? =
         p(ctx).getString(SUMMARY, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
 
     fun fetchedAt(ctx: Context): Long = p(ctx).getLong(FETCHED, 0L)
+
+    /**
+     * Was the cache fetched today, by this watch's own calendar? Its `today` figure is some
+     * other day's total otherwise, and must not be drawn under the word "Today" — yesterday's
+     * ₹460 on a complication at 9am reads as money already spent this morning.
+     */
+    fun fetchedToday(ctx: Context): Boolean = fetchedDay(ctx) == LocalDate.now()
+
+    /** The same question for the monthly figures — the investment ring across a month end. */
+    fun fetchedThisMonth(ctx: Context): Boolean = fetchedDay(ctx)?.let { YearMonth.from(it) } == YearMonth.now()
+
+    private fun fetchedDay(ctx: Context): LocalDate? =
+        fetchedAt(ctx).takeIf { it > 0 }?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
 
     fun saveSummary(ctx: Context, json: JSONObject) =
         p(ctx).edit {
@@ -127,10 +145,27 @@ object Store {
         return pending(ctx).filter { modeOf(it) == here }
     }
 
-    /** Stamped with the current mode as it goes in. */
-    fun queue(ctx: Context, item: JSONObject) =
-        writePending(ctx, pending(ctx) + item.put("mode", mode(ctx)))
+    /**
+     * Stamped with the current mode and an id as it goes in. The id is what lets the sync
+     * worker remove exactly the entries it delivered — see [editPending].
+     */
+    fun queue(ctx: Context, item: JSONObject) = editPending(ctx) {
+        it + item.put("mode", mode(ctx)).put("id", UUID.randomUUID().toString())
+    }
 
-    fun writePending(ctx: Context, items: List<JSONObject>) =
-        p(ctx).edit { putString(PENDING, JSONArray().apply { items.forEach { put(it) } }.toString()) }
+    /** What identifies a queued entry. Ones queued before ids existed are known by their content. */
+    fun keyOf(item: JSONObject): String = item.optString("id").ifEmpty { item.toString() }
+
+    /**
+     * Change the queue as it is NOW, under one lock.
+     *
+     * The add screen and the sync worker both write it, from different threads, and the worker
+     * spends seconds per entry on a Bluetooth proxy. It used to post a snapshot and then write
+     * back what was left of that snapshot — erasing anything the add screen queued in between,
+     * an expense the wearer had just been told was saved. Every write goes through here.
+     */
+    fun editPending(ctx: Context, change: (List<JSONObject>) -> List<JSONObject>) = synchronized(this) {
+        val next = change(pending(ctx))
+        p(ctx).edit { putString(PENDING, JSONArray().apply { next.forEach { put(it) } }.toString()) }
+    }
 }

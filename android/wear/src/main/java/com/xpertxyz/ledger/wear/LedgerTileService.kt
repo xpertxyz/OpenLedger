@@ -15,6 +15,9 @@ import androidx.wear.tiles.TileService
 import androidx.compose.ui.graphics.toArgb
 import androidx.concurrent.futures.ResolvableFuture
 import com.google.common.util.concurrent.ListenableFuture
+import java.time.Duration
+import java.time.LocalDate
+import java.time.LocalDateTime
 
 /**
  * The tile: the card one swipe right of the watch face.
@@ -45,15 +48,20 @@ class LedgerTileService : TileService() {
         val currency = s?.optString("currency", "₹") ?: "₹"
         val indian = (s?.optString("numfmt", "indian") ?: "indian") == "indian"
 
-        val root = if (Store.token(this) == null) {
+        // ready(), not "has a token": Phone mode never has one, and the tile told every watch
+        // reading the phone's ledger to "connect" instead of showing it.
+        val root = if (!Store.ready(this)) {
             column(
                 text("Open Ledger", 16, pal.accent.toArgb(), bold = true),
                 text("Tap to connect", 12, pal.muted.toArgb()),
             )
         } else {
+            // Yesterday's cache holds yesterday's total; "—" until the app or the sync worker
+            // fetches today's. The freshness interval below is what redraws this at midnight.
+            val today = if (s != null && Store.fetchedToday(this)) money(s.optDouble("today", 0.0), currency, indian) else "—"
             column(
                 text("Today", 12, pal.muted.toArgb()),
-                text(money(s?.optDouble("today", 0.0) ?: 0.0, currency, indian), 30, pal.text.toArgb(), bold = true),
+                text(today, 30, pal.text.toArgb(), bold = true),
                 text(
                     (s?.optString("month_label") ?: "This month") + "  " +
                         money(s?.optDouble("month", 0.0) ?: 0.0, currency, indian),
@@ -75,8 +83,12 @@ class LedgerTileService : TileService() {
 
         val tile = TileBuilders.Tile.Builder()
             .setResourcesVersion(RESOURCES)
-            // Not a refresh interval: the tile is pushed by refresh() whenever the numbers
-            // actually change. A timed poll would wake the app to redraw an identical card.
+            // Numbers are pushed by refresh() whenever they change, so this is not a poll — it
+            // fires once, just after midnight, when "Today" stops being true of the cached
+            // figure. Redrawing then costs nothing: it reads the cache and fetches nothing.
+            .setFreshnessIntervalMillis(
+                Duration.between(LocalDateTime.now(), LocalDate.now().plusDays(1).atStartOfDay()).toMillis() + 1_000
+            )
             .setTileTimeline(
                 TimelineBuilders.Timeline.Builder()
                     .addTimelineEntry(

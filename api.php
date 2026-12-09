@@ -72,7 +72,11 @@ if ($path === '/api/pair' && $method === 'POST') {
         DEVICE_SCOPE_API
     );
     if (!$paired) $fail(404, 'That code is wrong or has expired. Generate a new one.');
-    $reply(200, ['token' => $paired['token']] + apiLedgerInfo($apiDb, $config, $paired['household_id'], $paired['user_id']));
+    // The summary rides along, as it does on every write: the watch stores this reply as its
+    // cache, and without the totals in it the screen and the tile read ₹0 until the next fetch.
+    $reply(200, ['token' => $paired['token']]
+        + watchSummary($apiDb, $paired['household_id'])
+        + apiLedgerInfo($apiDb, $config, $paired['household_id'], $paired['user_id']));
 }
 
 // ── Everything below needs a token ───────────────────────────────────
@@ -106,6 +110,11 @@ if ($path === '/api/summary' && $method === 'GET') {
 if ($path === '/api/expense' && $method === 'POST') {
     rateLimit($apiDb, $config, 'api-write', 120, 3600);
 
+    // A live add sends no date and is filed today, by the server's clock. A queued one sends the
+    // day it was spent, because the queue may drain days later; deviceEntryDate() keeps that
+    // within a month back, so a watch whose clock reset on a flat battery still files today.
+    $date = deviceEntryDate((string)($body['date'] ?? ''));
+
     // A retry of an expense that may already be in. The watch queues an add when it has no
     // route to the server, and "the request was sent, the reply was lost" is indistinguishable
     // from "the request never left" — so a flush of that queue could file the same coffee
@@ -119,7 +128,7 @@ if ($path === '/api/expense' && $method === 'POST') {
              LIMIT 1"
         );
         $dupe->execute([
-            $hid, today(), (float)($body['amount'] ?? 0), (string)($body['note'] ?? ''), $uid,
+            $hid, $date, (float)($body['amount'] ?? 0), (string)($body['note'] ?? ''), $uid,
             date('Y-m-d H:i:s', time() - 900),
         ]);
         if ($dupe->fetchColumn()) {
@@ -128,12 +137,11 @@ if ($path === '/api/expense' && $method === 'POST') {
     }
 
     try {
-        // No `date` from the client. A watch files what is being spent now, and its clock can
-        // be days out after a flat battery — the server's own today() is the honest answer.
         createExpense($apiDb, $config, $hid, $uid, $role, [
             'amount'      => (string)($body['amount'] ?? ''),
             'category_id' => (int)($body['category_id'] ?? 0),
             'note'        => (string)($body['note'] ?? ''),
+            'date'        => $date,
         ]);
     } catch (UserErr $e) {
         // 422, not 400: the JSON parsed fine, the ledger rejected what it said. The watch

@@ -1547,10 +1547,28 @@ function createExpense(PDO $db, array $cfg, int $hid, int $uid, string $role, ar
         $L['expenses_per_day_max'],
         'Daily expenses'
     );
+    // created_at from PHP, not the column's DEFAULT CURRENT_TIMESTAMP: that is the database's
+    // clock — UTC on SQLite, whatever the host set on MySQL — and api.php's retry dedupe compares
+    // it against PHP's. In a time zone east of UTC the window never matched, so a watch whose
+    // reply was lost filed the same coffee twice.
     $db->prepare(
-        "INSERT INTO expenses (household_id, amount, category_id, member_id, note, date, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?)"
-    )->execute([$hid, $amt, $catId, $memId, $note, $date, $uid]);
+        "INSERT INTO expenses (household_id, amount, category_id, member_id, note, date, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    )->execute([$hid, $amt, $catId, $memId, $note, $date, $uid, nowSql()]);
+}
+
+// The day a device says an expense was spent, when it says one. The watch's offline queue
+// does: it may drain tomorrow, or after a weekend out of range, and filing Friday's coffee on
+// Monday is wrong. Trusted only from a month back to a day ahead (time zones), because a watch
+// clock reset by a flat battery must not file a spend in 1970. Anything else — including
+// nothing, which is every live add — is the server's today.
+function deviceEntryDate(string $raw, ?string $today = null): string {
+    $today ??= today();
+    $d = DateTimeImmutable::createFromFormat('!Y-m-d', $raw);
+    if (!$d || $d->format('Y-m-d') !== $raw) return $today;
+    $min = date('Y-m-d', strtotime("$today -31 days"));
+    $max = date('Y-m-d', strtotime("$today +1 day"));
+    return ($raw >= $min && $raw <= $max) ? $raw : $today;
 }
 
 // The investment twin, for the same reason: the Invest form and the bank-SMS review both write

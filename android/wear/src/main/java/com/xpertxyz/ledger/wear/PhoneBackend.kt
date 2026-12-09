@@ -24,8 +24,9 @@ object PhoneBackend {
 
     suspend fun summary(ctx: Context): Api.Result = call(ctx, PATH_SUMMARY, ByteArray(0))
 
-    suspend fun addExpense(ctx: Context, amount: String, categoryId: Int, note: String): Api.Result =
-        call(ctx, PATH_ADD, listOf(amount, categoryId.toString(), note).joinToString(SEP).toByteArray())
+    /** [date] is sent only from the offline queue — see [Api.addExpense]. */
+    suspend fun addExpense(ctx: Context, amount: String, categoryId: Int, note: String, date: String?): Api.Result =
+        call(ctx, PATH_ADD, listOfNotNull(amount, categoryId.toString(), note, date).joinToString(SEP).toByteArray())
 
     private suspend fun call(ctx: Context, path: String, data: ByteArray): Api.Result =
         withContext(Dispatchers.IO) {

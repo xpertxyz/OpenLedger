@@ -254,6 +254,17 @@ if (PHP_SAPI === 'cli') {
         assert($viaKids['SIP']['amt'] === 2400.0);
         assert($viaKids['SIP']['target'] === 5000.0);
         assert($viaKids['SIP']['children'] === [['name' => 'Nifty', 'amt' => 2400.0]]);  // no Direct line
+        // A device's own date for a queued expense: kept inside a month back / a day ahead,
+        // today for anything else — malformed, impossible, a reset clock, or simply absent.
+        assert(deviceEntryDate('2026-12-05', '2026-12-09') === '2026-12-05');
+        assert(deviceEntryDate('2026-12-10', '2026-12-09') === '2026-12-10');   // a time zone ahead
+        assert(deviceEntryDate('2026-12-11', '2026-12-09') === '2026-12-09');   // the future
+        assert(deviceEntryDate('2026-11-08', '2026-12-09') === '2026-11-08');   // 31 days back
+        assert(deviceEntryDate('2026-11-07', '2026-12-09') === '2026-12-09');   // too old
+        assert(deviceEntryDate('1970-01-01', '2026-12-09') === '2026-12-09');   // a reset clock
+        assert(deviceEntryDate('2026-02-30', '2026-03-01') === '2026-03-01');   // no such day
+        assert(deviceEntryDate('',           '2026-12-09') === '2026-12-09');
+        assert(deviceEntryDate('9/12/2026',  '2026-12-09') === '2026-12-09');
         // The Invest type filter: a parent brings its sub-types, a sub-type lights its parent's
         // pill but matches only itself, and an id from another household resets to All.
         $tree = categoryTree(array_values($tt));
@@ -1728,6 +1739,8 @@ if (PHP_SAPI === 'cli') {
                     'amount'      => (string)($argv[2] ?? ''),
                     'category_id' => (int)($argv[3] ?? 0),
                     'note'        => (string)($argv[4] ?? ''),
+                    // The day it was spent, from the watch's offline queue — see api.php.
+                    'date'        => deviceEntryDate((string)($argv[5] ?? '')),
                 ]);
             } catch (UserErr $e) {
                 // Shaped like api.php's 422 body so the watch shows one kind of message
@@ -1744,7 +1757,7 @@ if (PHP_SAPI === 'cli') {
 
     fwrite(STDERR, "usage: php index.php --selfcheck | --preflight | --cron"
         . " | --count | --backup <path> | --restore <path>"
-        . " | --wear-summary | --wear-add <amount> <category_id> [note]\n"); exit(1);
+        . " | --wear-summary | --wear-add <amount> <category_id> [note] [date]\n"); exit(1);
 }
 
 // Debug output — surface fatals + warnings in the browser response.

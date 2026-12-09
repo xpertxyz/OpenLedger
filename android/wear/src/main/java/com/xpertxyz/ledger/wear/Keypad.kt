@@ -17,6 +17,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,9 +86,9 @@ fun NumberPad(
         Row(horizontalArrangement = Arrangement.spacedBy(GAP)) {
             // The bottom-left slot: a decimal point on the amount screen, a mic where one is
             // offered, and an empty gap otherwise — never a third thing crowding the row.
-            if (decimal) Key(".", size = key) { onDigit('.') } else Spacer(Modifier.size(key))
+            if (decimal) Key(".", size = key, description = "Decimal point") { onDigit('.') } else Spacer(Modifier.size(key))
             Key("0", size = key) { onDigit('0') }
-            Key("⌫", tint = LocalPalette.current.muted, size = key, onClick = onDelete)
+            Key("⌫", tint = LocalPalette.current.muted, size = key, description = "Delete", onClick = onDelete)
         }
     }
 }
@@ -103,6 +106,11 @@ fun Key(
     tint: Color = LocalPalette.current.text,
     bg: Color = LocalPalette.current.surface,
     size: androidx.compose.ui.unit.Dp = 44.dp,
+    /**
+     * What a screen reader says instead of the label, for keys whose label is a symbol. TalkBack
+     * reads "⌫" as "erase to the left" and "⚙" as "gear" — or as nothing at all.
+     */
+    description: String? = null,
     onClick: () -> Unit,
 ) {
     Box(
@@ -110,7 +118,7 @@ fun Key(
             .size(size)
             .clip(CircleShape)
             .background(bg)
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         androidx.wear.compose.material3.Text(
@@ -118,6 +126,7 @@ fun Key(
             fontSize = 19.sp,
             fontWeight = FontWeight.SemiBold,
             color = tint,
+            modifier = if (description != null) Modifier.semantics { contentDescription = description } else Modifier,
         )
     }
 }

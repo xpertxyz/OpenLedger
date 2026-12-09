@@ -47,8 +47,14 @@ the category is the label, and a second input screen on every add is the wrong t
 wrist. Notes get typed later, on the website.
 
 **Out of range** — an add that cannot go out is kept and posted by a WorkManager job the next
-time there is a network. The watch says "Saved · will sync when connected", because at a till
-you need to know the number is recorded, not that a request failed.
+time there is a network, filed on the **day it was spent**, not the day the queue drained. The
+watch says "Saved · will sync when connected", because at a till you need to know the number is
+recorded, not that a request failed. Only the ledger's own refusal (over the cap, a full day)
+drops a queued entry; a host error, a rate limit or a maintenance page keeps it for next time.
+
+**Today means today.** The tile, the complications and the app draw a cached summary, and a
+cache fetched yesterday holds yesterday's total. Until today's arrives they show "—" under
+*Today* rather than that figure; the tile redraws itself just after midnight to do so.
 
 ## Pairing
 
@@ -115,9 +121,9 @@ litter with no reader.
 
 | | |
 |---|---|
-| `POST /api/pair` | `{code, label}` → `{token, ledger, currency, numfmt, categories}`. The only unauthenticated one, and it redeems `api` codes only. Rate limited to 10/hour/IP. |
+| `POST /api/pair` | `{code, label}` → `{token}` **plus the summary and ledger info**, so a freshly paired watch shows real totals, not ₹0. The only unauthenticated one, and it redeems `api` codes only. Rate limited to 10/hour/IP. |
 | `GET /api/summary` | Everything a 1.5" screen holds, in one round trip. |
-| `POST /api/expense` | `{amount, category_id, note, retry}` → `{ok}` **plus the fresh summary**, so an add never costs a second round trip over a Bluetooth proxy. |
+| `POST /api/expense` | `{amount, category_id, note, retry, date?}` → `{ok}` **plus the fresh summary**, so an add never costs a second round trip over a Bluetooth proxy. `date` comes only from the offline queue; `deviceEntryDate()` accepts it from a month back to a day ahead and files anything else today. |
 
 Everything it writes goes through `createExpense()` in `lib.php` — the same function the web
 form posts to. A second INSERT here is how the watch would end up exempt from the daily cap or
@@ -129,7 +135,10 @@ The offline queue can only be flushed by retrying, and "the request was sent, th
 lost" is indistinguishable from "the request never left". So a flush could file the same coffee
 twice. `PendingSync` sets `retry: true`; the server then refuses an identical
 (date, amount, note, author) row from the last fifteen minutes. A first attempt never sets it,
-which is what keeps two genuine coffees ten seconds apart as two rows.
+which is what keeps two genuine coffees ten seconds apart as two rows. The window is measured on
+`created_at`, which `createExpense()` stamps from PHP's clock: the column's own default is the
+database's clock — UTC on SQLite, the host's choice on MySQL — and against that the window
+never matched east of UTC.
 
 ### Authorization on shared hosting
 
@@ -143,8 +152,9 @@ Two defences, because this is miserable to diagnose from a wrist:
 ## Building and installing
 
 The module is `android/wear`, alongside `android/app`. It shares the phone's `applicationId`
-(`com.xpertxyz.ledger`) so Play can carry both in one listing under the Wear OS form factor —
-it does **not** mean they talk to each other. Its `versionCode` is in its own range (10001+)
+(`com.xpertxyz.ledger`) so Play can carry both in one listing under the Wear OS form factor,
+and so the Data Layer will route between them for *Phone* mode. Its `versionCode` is in its own
+range (10001+)
 because Play scopes version codes to the whole app rather than to a form factor.
 
 ```bash
@@ -203,8 +213,8 @@ question, and is the configuration the watch is actually worn in.
 Then add the tile: long-press the watch face → **Tiles** → **+** → Open Ledger.
 
 The debug APK is signed with the debug key and the Play build is not, so the two cannot replace
-each other on the same device — but they are on different devices here, and the watch app
-shares no data with the phone app, so nothing collides.
+each other on the same device. It also means *Phone* mode only works between two builds signed
+with the same key: the Data Layer will not route from a debug watch to a Play-installed phone.
 
 ## Deploying the server side
 
@@ -239,8 +249,9 @@ The watch ships as an app bundle on Play's **Wear OS tracks** (`wear:internal`, 
 upload key, different version code. `./gradlew publishInternal` and `publishProduction` in
 `android/` release both; see [ANDROID.md](ANDROID.md#releasing-to-play). It declares
 `android.hardware.type.watch`, so Play will never offer it to a phone, and
-`standalone=false`, truthfully — it is useless without a network, which on a Bluetooth-only
-watch means without the phone.
+`standalone=true` — it needs no companion phone *app*: Online mode pairs with a code and
+reaches the website over the watch's own network or the phone's proxy. Only *Phone* mode needs
+the phone app, and that is one setting, not the whole app (the manifest explains the history).
 
 ## On the watch face
 
@@ -273,8 +284,6 @@ which is a preference rather than a credential. In Phone mode there is nothing t
 
 ## Deliberately not built
 
-- **A complication** (today's total as a field on the watch face). Cheap to add now that the
-  data sync exists; the tile covers the same need one swipe away.
 - **Editing or deleting from the watch.** A wrist is for capture. Corrections want a screen.
 - **A note field.** See above.
 - **A watch face of our own.** See above — complications get the numbers onto the face the

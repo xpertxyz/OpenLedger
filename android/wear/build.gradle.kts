@@ -16,9 +16,9 @@ android {
         // both in one listing under one Wear OS form factor, so installing the watch app is
         // a toggle on the phone app's store page rather than a second thing to find.
         //
-        // It does NOT mean the two talk to each other. This app is a client of the website
-        // (see api.php); the phone build serves its own SQLite over 127.0.0.1 and has no
-        // socket a watch could reach. They share a name and a look, nothing else.
+        // It is also what lets the Data Layer route between the two for "This phone" mode —
+        // it only connects apps sharing a package name and a signing key. Online mode talks to
+        // the website instead (api.php); see WEAR.md for the two modes.
         applicationId = "com.xpertxyz.ledger"
 
         // Wear OS 3 and up. Below that is a fundamentally different platform (Wear 2 apps are
@@ -29,8 +29,8 @@ android {
         // Must not collide with the phone's, because Play scopes version codes to the whole
         // app rather than to a form factor. Offset rather than shared so the two can be
         // released independently without either one blocking the other.
-        versionCode = 10002
-        versionName = "1.0.2"
+        versionCode = 10003
+        versionName = "1.0.3"
 
         // Where the ledger lives. A watch has nowhere sensible to type a URL, and the pairing
         // code is six digits with no room to carry one, so the address is compiled in. Point a
