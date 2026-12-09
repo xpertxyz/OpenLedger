@@ -234,8 +234,10 @@ device loses its browser session.
 
 ## Play
 
-The watch APK goes into the **same release** as the phone AAB, under the Wear OS form factor.
-Same package name, same Play app-signing key, different version code. It declares
+The watch ships as an app bundle on Play's **Wear OS tracks** (`wear:internal`, then
+`wear:production`), beside the phone's release in the same listing — same package name, same
+upload key, different version code. `./gradlew publishInternal` and `publishProduction` in
+`android/` release both; see [ANDROID.md](ANDROID.md#releasing-to-play). It declares
 `android.hardware.type.watch`, so Play will never offer it to a phone, and
 `standalone=false`, truthfully — it is useless without a network, which on a Bluetooth-only
 watch means without the phone.

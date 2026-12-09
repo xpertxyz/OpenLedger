@@ -650,6 +650,65 @@ so that door is still open — but it is a different app, not a recompile.
 
 ---
 
+## Releasing to Play
+
+Gradle Play Publisher (`com.github.triplet.play`, 4.x — the line that supports AGP 9) uploads
+the phone and the watch from the command line. Both modules apply it; two tasks in
+`android/build.gradle.kts` drive the pair, and the plugin commits both into **one** Play edit,
+because they share an applicationId.
+
+```bash
+cd android
+./gradlew publishInternal      # build, sign and upload both bundles to internal testing
+./gradlew publishProduction    # promote what is on internal testing to production — no rebuild
+```
+
+Production is a promotion on purpose: what reaches users is the exact binary that was tested.
+
+**One-time setup**
+
+1. A Google Cloud service account with the *Google Play Android Developer API* enabled, its
+   JSON key downloaded, and its email invited in Play Console → *Users and permissions* with
+   release rights for this app.
+2. Wear OS added under Play Console → *Advanced settings → Form factors*. That is what creates
+   the `wear:` tracks the watch module publishes to.
+3. Secrets in `~/.gradle/gradle.properties` — outside this repository, which is public. The
+   upload key is the one Android Studio's signing wizard has been using:
+
+   ```properties
+   olPlayCredentials=/Users/you/keys/openledger-play.json
+   olUploadStoreFile=/Users/you/keys/openledger-upload.jks
+   olUploadStorePassword=…
+   olUploadKeyAlias=upload
+   olUploadKeyPassword=…
+   ```
+
+   On CI, pass the same names as `ORG_GRADLE_PROJECT_olUploadStorePassword` and so on, and
+   the key's JSON in `ANDROID_PUBLISHER_CREDENTIALS` instead of `olPlayCredentials`.
+
+**Every release**
+
+1. Bump `versionCode` / `versionName` in `app/build.gradle.kts` — and in `wear/`, if the
+   watch changed. Play refuses a version code it has seen. Never switch the plugin to its
+   `AUTO` strategy: it would renumber the phone into the watch's 10001+ range.
+2. `./build-php.sh` once per machine. A release build refuses to start without `libphp.so`,
+   because an app without it installs cleanly and fails on every page.
+3. `./gradlew publishInternal`, test it from the internal-testing link, then
+   `./gradlew publishProduction`.
+
+Things worth knowing:
+
+- **A watch whose versionCode did not change is skipped**, with a warning, so a phone-only
+  release is still one command. When the watch was skipped, promote the phone alone:
+  `./gradlew :app:promoteReleaseArtifact`.
+- **Wear's internal track name is not settled.** Google's track docs say `wear:qa`; the API
+  has been reported to answer `wear:internal`, which is the default here. If Play says the
+  track does not exist, add `-PolWearInternalTrack=wear:qa`.
+- **Staged rollout** instead of 100%:
+  `./gradlew :app:promoteReleaseArtifact --release-status inProgress --user-fraction .2`.
+- **READ_SMS** needs its Permissions Declaration filed in Play Console (see *Expenses from
+  bank SMS* above) before Play will roll out a release that carries it.
+
 ## Play Store checklist
 
 - Data Safety declaration must match the privacy claim exactly. Declare the Drive backup as a

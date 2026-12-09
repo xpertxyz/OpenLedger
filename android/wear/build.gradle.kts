@@ -1,7 +1,10 @@
+import com.github.triplet.gradle.androidpublisher.ResolutionStrategy
+
 plugins {
     alias(libs.plugins.android.application)
     // Only this module needs it: the phone app is a WebView and has no Compose in it.
     alias(libs.plugins.compose.compiler)
+    alias(libs.plugins.play.publisher)
 }
 
 android {
@@ -45,11 +48,22 @@ android {
         buildConfig = true
     }
 
+    // The same upload key and the same four properties as the phone — see app/build.gradle.kts.
+    providers.gradleProperty("olUploadStoreFile").orNull?.let { store ->
+        signingConfigs.create("upload") {
+            storeFile = file(store)
+            storePassword = providers.gradleProperty("olUploadStorePassword").get()
+            keyAlias = providers.gradleProperty("olUploadKeyAlias").get()
+            keyPassword = providers.gradleProperty("olUploadKeyPassword").get()
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("upload")
         }
     }
 
@@ -57,6 +71,26 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+// Releasing: `./gradlew publishInternal` / `publishProduction` in android/ (root build.gradle.kts).
+// Wear OS has Play tracks of its own, "wear:"-prefixed, which exist once Wear OS is added under
+// Advanced settings → Form factors in Play Console.
+play {
+    providers.gradleProperty("olPlayCredentials").orNull?.let { serviceAccountCredentials.set(file(it)) }
+    defaultToAppBundles.set(true)
+    // Google's track docs call Wear's internal track "wear:qa"; the API has been reported to
+    // answer "wear:internal" instead, the same way the phone's "qa" is "internal" in practice.
+    // If Play says the track does not exist, pass -PolWearInternalTrack=wear:qa (or set it in
+    // ~/.gradle/gradle.properties).
+    val internal = providers.gradleProperty("olWearInternalTrack").getOrElse("wear:internal")
+    track.set(internal)
+    fromTrack.set(internal)
+    promoteTrack.set("wear:production")
+    // The watch changes far less often than the phone. A watch build whose versionCode Play has
+    // already seen is skipped with a warning rather than failing the phone's release with it.
+    // The phone keeps the default — failing — because shipping the phone is the whole point.
+    resolutionStrategy.set(ResolutionStrategy.IGNORE)
 }
 
 dependencies {

@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.android.application)
+    alias(libs.plugins.play.publisher)
 }
 
 android {
@@ -44,6 +45,19 @@ android {
 
     buildFeatures { buildConfig = true }
 
+    // The Play upload key, named in ~/.gradle/gradle.properties — never in this repository,
+    // which is public. The watch module reads the same four properties: one listing, one key.
+    // Without them a release still builds, unsigned, and Play refuses it — the right failure
+    // for a checkout that has no business publishing.
+    providers.gradleProperty("olUploadStoreFile").orNull?.let { store ->
+        signingConfigs.create("upload") {
+            storeFile = file(store)
+            storePassword = providers.gradleProperty("olUploadStorePassword").get()
+            keyAlias = providers.gradleProperty("olUploadKeyAlias").get()
+            keyPassword = providers.gradleProperty("olUploadKeyPassword").get()
+        }
+    }
+
     buildTypes {
         release {
             // The Drive client libraries are most of the download; R8 removes the ~90% of them
@@ -52,6 +66,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("upload")
         }
     }
 
@@ -152,6 +167,24 @@ androidComponents {
     onVariants { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(syncPhpApp, SyncPhpApp::outDir)
     }
+}
+
+// The interpreter is built by build-php.sh and never committed, so a fresh checkout has none —
+// and a release without it installs cleanly and then fails on every page. Refuse to build one.
+tasks.matching { it.name == "bundleRelease" || it.name == "assembleRelease" }.configureEach {
+    val libphp = file("src/main/jniLibs/arm64-v8a/libphp.so")
+    doFirst { check(libphp.isFile) { "No $libphp — run android/build-php.sh before a release build." } }
+}
+
+// Releasing: `./gradlew publishInternal` / `publishProduction` in android/ (root build.gradle.kts).
+play {
+    // A service-account key file named in ~/.gradle/gradle.properties. Without it the plugin
+    // reads the key's JSON from the ANDROID_PUBLISHER_CREDENTIALS environment variable.
+    providers.gradleProperty("olPlayCredentials").orNull?.let { serviceAccountCredentials.set(file(it)) }
+    defaultToAppBundles.set(true)
+    track.set("internal")
+    fromTrack.set("internal")
+    promoteTrack.set("production")
 }
 
 dependencies {
